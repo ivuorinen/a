@@ -57,8 +57,8 @@ lives in `internal/cmd`; the mutable globals (`log`, `cfg`, `cfgFile`,
 `cacheDir`) are all in `main`.
 
 Two package variables in `internal/cmd` exist as test seams and are documented
-as such: `githubKeysURL` (encrypt.go:189) and `passphrasePrompt`
-(decrypt.go:23).
+as such: `githubKeysURL` (encrypt.go:193) and `passphrasePrompt`
+(decrypt.go:32).
 
 ## Inferred Structural Rules
 
@@ -66,14 +66,14 @@ None inferred from a pattern. Three boundaries the code does hold, recorded so
 a later change that breaks one is visible as a change rather than as drift:
 
 1. `internal/cmd` imports nothing from this module. Any import of `main` or of
-    a future sibling package is a new dependency edge, not a refactor.
+   a future sibling package is a new dependency edge, not a refactor.
 2. `main` owns all mutable process state. `internal/cmd` receives its
-    collaborators as constructor arguments; a package-level `var` there that is
-    not a documented test seam breaks that.
-3. `main` mutates `*cfg` and `*log` in place rather than reassigning the
-    pointers, because subcommands capture them at construction time
-    (a.go:62-66, a.go:101-104). A subcommand that copies either value instead of
-    holding the pointer silently stops observing the loaded config.
+   collaborators as constructor arguments; a package-level `var` there that is
+   not a documented test seam breaks that.
+3. `main` mutates `*cfg` and `*log` in place (a.go:86, a.go:145, a.go:149)
+   rather than reassigning the pointers, because subcommands capture them at
+   construction time (a.go:192-194). A subcommand that copies either value
+   instead of holding the pointer silently stops observing the loaded config.
 
 ## Ambiguities & Contradictions
 

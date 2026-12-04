@@ -12,9 +12,10 @@ indent_style = tab
 [{Makefile,go.mod,go.sum}]
 indent_style = tab
 
-# markdownlint (MD013) and yamllint both allow 200; matching them keeps an editor
-# and the linters from disagreeing about the same line.
-[*.{md,yml,yaml}]
+# rumdl allows 200 (MD013 in .markdownlint.json); matching it keeps an editor and
+# the linter from disagreeing about the same line. YAML keeps the 120 above, which
+# is yamlfmt's max_line_length.
+[*.md]
 max_line_length = 200
 
 # Generated: license texts quoted verbatim, and the findings store's

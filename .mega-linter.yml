@@ -12,9 +12,10 @@
 # linting, it unleashes MegaLinter's full default linter set (GO_GOLANGCI_LINT
 # and GO_REVIVE included) on every PR.
 #
-# yamllint and markdownlint are not on it: test.yml's Lint job runs them through
-# the git hooks, at the versions mise.toml pins. MegaLinter bundles its own
-# versions, so running them here as well meant two versions judging one file.
+# No markdown or YAML linter is on it: test.yml's Lint job runs rumdl, yamlfmt and
+# check-yaml through the git hooks, at the versions mise.toml pins. MegaLinter
+# bundles its own versions, so running them here as well meant two versions
+# judging one file.
 APPLY_FIXES: all
 SHOW_ELAPSED_TIME: false # Show elapsed time at the end of MegaLinter run
 PARALLEL: true
