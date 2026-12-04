@@ -13,6 +13,7 @@ jobs:
   stale:
     name: 🧹 Clean up stale issues and PRs
     runs-on: ubuntu-latest
+    timeout-minutes: 5 # finishes in seconds
     permissions:
       contents: write # delete branches of stale PRs (delete-branch option)
       issues: write # comment on and close stale issues

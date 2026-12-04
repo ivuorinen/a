@@ -21,6 +21,7 @@ jobs:
   analyze:
     name: Analyze
     runs-on: ubuntu-latest
+    timeout-minutes: 15 # each language finishes in under 70s
     permissions:
       actions: read # read workflow run metadata for the Actions CodeQL analysis
       contents: read # check out the repository

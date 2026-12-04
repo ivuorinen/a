@@ -17,6 +17,10 @@ jobs:
   release:
     name: Release
     runs-on: ubuntu-latest
+    # About 5 minutes from a cold install (no cache here) through the build of
+    # every target and signing; a stalled Sigstore call must not hold the write
+    # token and the release concurrency group for GitHub's 6-hour default.
+    timeout-minutes: 30
     permissions:
       contents: write # create the GitHub release and upload artifacts
       id-token: write # OIDC token for keyless cosign/Sigstore signing
