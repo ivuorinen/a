@@ -89,13 +89,12 @@ jobs:
   lint:
     name: Lint
     runs-on: ubuntu-latest
-    timeout-minutes: 15 # a cold mise cache installs node, python and the linters
+    timeout-minutes: 15 # a cold mise cache installs go and the linters
     permissions:
       contents: read # check out the repository
     env:
-      # The tools the hooks in .pre-commit-config.yaml call, plus the runtimes
-      # markdownlint-cli (node) and yamllint (python, uv) run on.
-      MISE_ENABLE_TOOLS: go,node,python,uv,golangci-lint,prek,yamlfmt,npm:markdownlint-cli,yamllint,shfmt,shellcheck,actionlint,checkov
+      # The tools the hooks in .pre-commit-config.yaml call.
+      MISE_ENABLE_TOOLS: go,golangci-lint,prek,yamlfmt,rumdl,shfmt,shellcheck,jactionlint
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
