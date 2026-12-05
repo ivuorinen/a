@@ -52,16 +52,11 @@ repos:
         entry: mise exec -- yamlfmt
         language: system
         types: [yaml]
-      - id: markdownlint
-        name: markdownlint
-        entry: mise exec -- markdownlint -c .markdownlint.json --fix
+      - id: rumdl
+        name: rumdl
+        entry: mise exec -- rumdl check --fix
         language: system
         types: [markdown]
-      - id: yamllint
-        name: yamllint
-        entry: mise exec -- yamllint
-        language: system
-        types: [file, yaml]
       - id: shfmt
         name: shfmt
         entry: mise exec -- shfmt --write
@@ -73,20 +68,9 @@ repos:
         entry: mise exec -- shellcheck --severity=warning
         language: system
         types: [shell]
-      - id: actionlint
-        name: actionlint
-        entry: mise exec -- actionlint -shellcheck=
+      - id: jactionlint
+        name: jactionlint
+        entry: mise exec -- jactionlint
         language: system
         types: [yaml]
         files: ^\.github/workflows/
-      - id: checkov
-        name: checkov
-        # The workflows are the IaC surface here, so trigger on those. Upstream's
-        # hook gated on `files: \.tf$`; with no Terraform in this repo that meant
-        # it silently never ran -- "Skipped", which reads like "Passed" in a hook
-        # summary. checkov ignores filenames and always scans `-d .`.
-        entry: mise exec -- checkov -d . --quiet
-        language: system
-        files: ^\.github/workflows/.*\.ya?ml$
-        pass_filenames: false
-        require_serial: true

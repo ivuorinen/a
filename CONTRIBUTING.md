@@ -4,9 +4,8 @@
 
 Tool versions live in `mise.toml`, except Go's, which mise reads from the
 `toolchain` line in `go.mod`. The tasks, the git hooks and CI all run those
-binaries through mise, so no other file pins a version. markdownlint and
-yamllint run on the `node`, `python` and `uv` that `mise.toml` pins, not on the
-ones your system has. Install the tools, then the git hook:
+binaries through mise, so no other file pins a version. Install the tools, then
+the git hook:
 
 ```bash
 mise install
@@ -26,7 +25,7 @@ runs one from anywhere in the repository.
 
 | Command | What it checks | Runs in CI |
 | --- | --- | --- |
-| `mise run lint` | every git hook on all files: golangci-lint, yamllint, markdownlint, shellcheck, actionlint, checkov and the formatters | yes, `Lint` job |
+| `mise run lint` | every git hook on all files: golangci-lint, rumdl, shellcheck, jactionlint and the formatters | yes, `Lint` job |
 | `mise run test` | `go test -race ./...` | yes |
 | `mise run conditions` | every condition evaluated both true and false | yes |
 | `mise run vuln` | govulncheck against the linked modules | yes |
