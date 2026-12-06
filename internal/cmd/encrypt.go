@@ -332,6 +332,14 @@ func parseRecipients(inputs []string) ([]age.Recipient, error) {
 			if line = strings.TrimSpace(line); line == "" || strings.HasPrefix(line, "#") {
 				continue
 			}
+			// An age-keygen file names its public key only in a "# public key:"
+			// comment, so passing that file as a recipient reaches its secret key
+			// line. The error below quotes the rejected line (and age's own parser
+			// quotes it again), which printed the secret key to the terminal.
+			if strings.HasPrefix(line, "AGE-SECRET-KEY-") {
+				return nil, errors.New("invalid recipient: found an age secret key, not a public key; " +
+					"pass its public key instead (age-keygen -y <file> prints it)")
+			}
 			r, err := parseRecipient(line)
 			if err != nil {
 				return nil, fmt.Errorf("invalid recipient %q: %w", line, err)

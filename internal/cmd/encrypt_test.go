@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"filippo.io/age"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -107,6 +108,27 @@ func TestParseRecipients_Invalid(t *testing.T) {
 	_, err = parseRecipients([]string{"garbage-not-a-key"})
 	assert.ErrorContains(t, err, `invalid recipient "garbage-not-a-key"`,
 		"the rejected recipient must be named, or the user cannot tell which one failed")
+}
+
+// An age-keygen file names its public key only in a "# public key:" comment, so
+// passing the file as a recipient reaches the secret key line. That one recipient
+// must be refused without being quoted: every other invalid recipient is named in
+// the error, and naming this one printed the secret key to the terminal.
+func TestParseRecipients_SecretKeyIsRefusedUnquoted(t *testing.T) {
+	id, err := age.GenerateHybridIdentity()
+	require.NoError(t, err)
+	secret := id.String()
+
+	keyFile := filepath.Join(t.TempDir(), "key.txt")
+	keygenOutput := "# created: 2026-12-06T00:00:00Z\n# public key: " + id.Recipient().String() + "\n" + secret + "\n"
+	require.NoError(t, os.WriteFile(keyFile, []byte(keygenOutput), 0o600))
+
+	for name, input := range map[string]string{"age-keygen file": keyFile, "literal key": secret} {
+		_, err := parseRecipients([]string{input})
+		require.Error(t, err, name)
+		assert.ErrorContains(t, err, "secret key", name)
+		assert.NotContains(t, err.Error(), secret, "%s: the secret key must never appear in the error", name)
+	}
 }
 
 // An empty recipient from config must surface parseRecipients's error through Encrypt's RunE.
