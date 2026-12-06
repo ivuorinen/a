@@ -133,6 +133,7 @@ func Encrypt(cfg *Config, log *slog.Logger) *cobra.Command {
 			}
 
 			log.Info("Encryption successful")
+			warnNotPostQuantum(cmd.ErrOrStderr(), output, recips)
 			return nil
 		},
 	}
@@ -142,6 +143,34 @@ func Encrypt(cfg *Config, log *slog.Logger) *cobra.Command {
 	cmd.Flags().String("github-user", "", "GitHub username to fetch public keys for encryption")
 	cmd.Flags().BoolP("force", "f", false, "Overwrite the output file if it already exists")
 	return cmd
+}
+
+// pqcSilence is the AGE_PQC_WARNINGS value with which the age and rage CLIs silence
+// their post-quantum warning; a honors the same opt-out.
+const pqcSilence = "SILENCE_I_KNOW_ITS_NOT_SAFE"
+
+// warnNotPostQuantum tells the user, on w, that output was just encrypted to
+// recipients that are not post-quantum (SSH or X25519 keys), so a future quantum
+// computer could decrypt it. age refuses to mix the two kinds, so after a
+// successful encrypt either every recipient is post-quantum or none is.
+//
+// w is the command's stderr, not the JSON log: the log is a file nobody watches
+// during a run. A failed write is ignored, because the file has already been
+// renamed into place and failing the command would report a written file as a
+// failed encryption.
+func warnNotPostQuantum(w io.Writer, output string, recips []age.Recipient) {
+	if os.Getenv("AGE_PQC_WARNINGS") == pqcSilence {
+		return
+	}
+	classic := slices.ContainsFunc(recips, func(r age.Recipient) bool {
+		_, pq := r.(*age.HybridRecipient)
+		return !pq
+	})
+	if !classic {
+		return
+	}
+	_, _ = fmt.Fprintf(w, "Warning: %s could be decrypted by a future quantum computer: its recipients are "+
+		"SSH or X25519 keys, which are not post-quantum. See https://age-encryption.org/pq-warning\n", output)
 }
 
 // collectRecipients gathers recipients from config defaults, the --recipient flag,
@@ -317,7 +346,8 @@ func linesForInput(in string) ([]string, error) {
 
 // parseRecipients resolves each input into one or more age recipients. An input
 // is either a public-key file (an SSH .pub file or a recipients file, one key per
-// line) or a literal recipient string (an "ssh-..." key line or an "age1..." key).
+// line) or a literal recipient string (an "ssh-..." key line, a post-quantum
+// "age1pq1..." key, or a classic "age1..." key).
 func parseRecipients(inputs []string) ([]age.Recipient, error) {
 	var recipients []age.Recipient
 	for _, in := range inputs {
@@ -332,6 +362,14 @@ func parseRecipients(inputs []string) ([]age.Recipient, error) {
 			if line = strings.TrimSpace(line); line == "" || strings.HasPrefix(line, "#") {
 				continue
 			}
+			// An age-keygen file names its public key only in a "# public key:"
+			// comment, so passing that file as a recipient reaches its secret key
+			// line. The error below quotes the rejected line (and age's own parser
+			// quotes it again), which printed the secret key to the terminal.
+			if strings.HasPrefix(line, "AGE-SECRET-KEY-") {
+				return nil, errors.New("invalid recipient: found an age secret key, not a public key; " +
+					"pass its public key instead (age-keygen -y <file> prints it)")
+			}
 			r, err := parseRecipient(line)
 			if err != nil {
 				return nil, fmt.Errorf("invalid recipient %q: %w", line, err)
@@ -345,13 +383,25 @@ func parseRecipients(inputs []string) ([]age.Recipient, error) {
 	return recipients, nil
 }
 
-// parseRecipient parses a single recipient line: an SSH public key ("ssh-...") or
-// a native age recipient ("age1...").
+// parseRecipient parses a single recipient line: an SSH public key ("ssh-..."), a
+// post-quantum age recipient ("age1pq1...") or a classic X25519 one ("age1...").
+// The age1pq1 case must come before the default: those keys also begin with "age1".
+//
+// age v1.4.0 deprecates the SSH and X25519 parsers because neither key type is
+// post-quantum, and offers no replacement for either: SSH keys have no post-quantum
+// form at all (https://age-encryption.org/pq-warning). The deprecation changes no
+// runtime behavior, and encrypting to a GitHub user's SSH keys is what this tool is
+// for, so both stay supported and the two SA1019 reports are suppressed on their
+// lines. Encrypt tells the user instead: see warnNotPostQuantum.
 func parseRecipient(s string) (age.Recipient, error) {
-	if strings.HasPrefix(s, "ssh-") {
-		return agessh.ParseRecipient(s)
+	switch {
+	case strings.HasPrefix(s, "ssh-"):
+		return agessh.ParseRecipient(s) //nolint:staticcheck // SA1019: deliberate, see the doc comment
+	case strings.HasPrefix(s, "age1pq1"):
+		return age.ParseHybridRecipient(s)
+	default:
+		return age.ParseX25519Recipient(s) //nolint:staticcheck // SA1019: deliberate, see the doc comment
 	}
-	return age.ParseX25519Recipient(s)
 }
 
 // encryptFile encrypts input to output for the given recipients, writing the age

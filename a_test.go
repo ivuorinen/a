@@ -518,6 +518,9 @@ func TestCLIIntegration(t *testing.T) {
 		// Inherited from os.Environ() otherwise, which would write the subprocess's
 		// log into the developer's real ~/.local/state.
 		"XDG_STATE_HOME="+filepath.Join(home, "state"),
+		// Inherited otherwise, and a silenced value would void the warning check
+		// after the first encrypt below.
+		"AGE_PQC_WARNINGS=",
 	)
 	if covDir != "" {
 		env = append(env, "GOCOVERDIR="+covDir)
@@ -595,6 +598,7 @@ func TestCLIIntegration(t *testing.T) {
 	out, err = run("encrypt", "-i", plain, "-o", enc, "-r", priv+".pub")
 	require.NoError(t, err, out)
 	assert.FileExists(t, enc)
+	assert.Contains(t, out, "pq-warning", "an SSH-key encrypt must print the post-quantum warning")
 
 	dec := filepath.Join(home, "msg.dec")
 	out, err = run("decrypt", "-i", enc, "-o", dec, "--ssh-key", priv)

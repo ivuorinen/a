@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -81,8 +82,33 @@ func parseSSHIdentity(keyPath string, pem []byte) (age.Identity, error) {
 	})
 }
 
-// tryDecrypt attempts to decrypt input to output using the SSH private key at
-// keyPath.
+// parseIdentities turns the key file at keyPath into age identities. A PEM file
+// is an SSH private key; anything else is read as an age identity file, one
+// AGE-SECRET-KEY-PQ-1... or AGE-SECRET-KEY-1... key per line. Passphrase-encrypted
+// age identity files are not supported.
+//
+// A file is PEM when a line starts with "-----BEGIN", not only its first line.
+// The SSH parser (pem.Decode) skips any text before that line, so key files with
+// a preamble, such as openssl's "Bag Attributes", decrypted before age identity
+// files were accepted here; checking the first line alone, as the age CLI does,
+// sent them to the age parser, which rejected them. No age identity file has
+// such a line: its lines are blank, "#" comments or keys.
+//
+// age.ParseIdentities never quotes key material in its errors, so they are safe
+// for tryAllKeys to log.
+func parseIdentities(keyPath string, data []byte) ([]age.Identity, error) {
+	if bytes.HasPrefix(bytes.TrimSpace(data), []byte("-----BEGIN")) || bytes.Contains(data, []byte("\n-----BEGIN")) {
+		identity, err := parseSSHIdentity(keyPath, data)
+		if err != nil {
+			return nil, err
+		}
+		return []age.Identity{identity}, nil
+	}
+	return age.ParseIdentities(bytes.NewReader(data))
+}
+
+// tryDecrypt attempts to decrypt input to output using the SSH private key or age
+// identity file at keyPath.
 //
 // Plaintext goes through writeAtomic: a 0600 temp file in the target directory,
 // renamed onto output only after decryption fully succeeds. This is critical:
@@ -96,11 +122,11 @@ func tryDecrypt(keyPath, output, input string) error {
 		return fmt.Errorf("invalid arguments for decryption: empty path")
 	}
 	// #nosec G304 -- keyPath comes from the --ssh-key flag, config, or a ~/.ssh scan
-	pem, err := os.ReadFile(keyPath)
+	data, err := os.ReadFile(keyPath)
 	if err != nil {
 		return fmt.Errorf("reading key %s: %w", keyPath, err)
 	}
-	identity, err := parseSSHIdentity(keyPath, pem)
+	identities, err := parseIdentities(keyPath, data)
 	if err != nil {
 		return fmt.Errorf("parsing key %s: %w", keyPath, err)
 	}
@@ -112,7 +138,7 @@ func tryDecrypt(keyPath, output, input string) error {
 	}
 	defer func() { _ = in.Close() }()
 
-	r, err := age.Decrypt(in, identity)
+	r, err := age.Decrypt(in, identities...)
 	if err != nil {
 		return err // wrong key or not an age file
 	}
@@ -221,7 +247,7 @@ func Decrypt(cfg *Config, log *slog.Logger) *cobra.Command {
 	}
 	cmd.Flags().StringP("input", "i", "", "Input file to decrypt")
 	cmd.Flags().StringP("output", "o", "", "Output file for decrypted data")
-	cmd.Flags().String("ssh-key", "", "SSH private key to use for decryption")
+	cmd.Flags().String("ssh-key", "", "SSH private key or age identity file to use for decryption")
 	cmd.Flags().BoolP("force", "f", false, "Overwrite the output file if it already exists")
 	return cmd
 }

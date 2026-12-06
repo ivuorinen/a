@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"io"
 	"log/slog"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"filippo.io/age"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -107,6 +109,140 @@ func TestParseRecipients_Invalid(t *testing.T) {
 	_, err = parseRecipients([]string{"garbage-not-a-key"})
 	assert.ErrorContains(t, err, `invalid recipient "garbage-not-a-key"`,
 		"the rejected recipient must be named, or the user cannot tell which one failed")
+}
+
+// An age-keygen file names its public key only in a "# public key:" comment, so
+// passing the file as a recipient reaches the secret key line. That one recipient
+// must be refused without being quoted: every other invalid recipient is named in
+// the error, and naming this one printed the secret key to the terminal.
+func TestParseRecipients_SecretKeyIsRefusedUnquoted(t *testing.T) {
+	id, err := age.GenerateHybridIdentity()
+	require.NoError(t, err)
+	secret := id.String()
+
+	keyFile := filepath.Join(t.TempDir(), "key.txt")
+	keygenOutput := "# created: 2026-12-06T00:00:00Z\n# public key: " + id.Recipient().String() + "\n" + secret + "\n"
+	require.NoError(t, os.WriteFile(keyFile, []byte(keygenOutput), 0o600))
+
+	for name, input := range map[string]string{"age-keygen file": keyFile, "literal key": secret} {
+		_, err := parseRecipients([]string{input})
+		require.Error(t, err, name)
+		assert.ErrorContains(t, err, "secret key", name)
+		assert.NotContains(t, err.Error(), secret, "%s: the secret key must never appear in the error", name)
+	}
+}
+
+// An age1pq1 recipient, literal or in a recipients file, parses to a post-quantum
+// HybridRecipient, and the file encrypted to it opens with the matching identity.
+func TestParseRecipients_PostQuantum(t *testing.T) {
+	id, err := age.GenerateHybridIdentity()
+	require.NoError(t, err)
+	pq := id.Recipient().String()
+	dir := t.TempDir()
+	recipientsFile := filepath.Join(dir, "recipients.txt")
+	require.NoError(t, os.WriteFile(recipientsFile, []byte(pq+"\n"), 0o600))
+
+	for name, input := range map[string]string{"literal": pq, "file": recipientsFile} {
+		recips, err := parseRecipients([]string{input})
+		require.NoError(t, err, name)
+		require.Len(t, recips, 1, name)
+		assert.IsType(t, &age.HybridRecipient{}, recips[0], name)
+	}
+
+	recips, err := parseRecipients([]string{pq})
+	require.NoError(t, err)
+	plain := filepath.Join(dir, "msg.txt")
+	require.NoError(t, os.WriteFile(plain, []byte("pq secret"), 0o600))
+	enc := filepath.Join(dir, "msg.age")
+	require.NoError(t, encryptFile(plain, enc, recips))
+
+	f, err := os.Open(enc) // #nosec G304 -- test temp path
+	require.NoError(t, err)
+	defer func() { _ = f.Close() }()
+	r, err := age.Decrypt(f, id)
+	require.NoError(t, err)
+	got, err := io.ReadAll(r)
+	require.NoError(t, err)
+	assert.Equal(t, "pq secret", string(got))
+}
+
+// age refuses to mix post-quantum and classic recipients: the classic one would
+// leave the file only as strong as itself. The refusal must fail closed, with an
+// error and no output file.
+func TestEncryptFile_MixedPostQuantumAndClassicFails(t *testing.T) {
+	dir := t.TempDir()
+	_, pub := makeSSHKey(t, dir)
+	id, err := age.GenerateHybridIdentity()
+	require.NoError(t, err)
+
+	recips, err := parseRecipients([]string{pub, id.Recipient().String()})
+	require.NoError(t, err)
+	plain := filepath.Join(dir, "msg.txt")
+	require.NoError(t, os.WriteFile(plain, []byte("data"), 0o600))
+	enc := filepath.Join(dir, "msg.age")
+
+	assert.ErrorContains(t, encryptFile(plain, enc, recips), "can't mix post-quantum and classic recipients")
+	assert.NoFileExists(t, enc)
+}
+
+// After a successful encrypt to recipients that are not post-quantum, Encrypt warns
+// on stderr: the JSON log is a file nobody watches during a run. AGE_PQC_WARNINGS,
+// the opt-out the age and rage CLIs document, silences it. A post-quantum file and
+// a failed encrypt get no warning.
+func TestEncryptCmd_PostQuantumWarning(t *testing.T) {
+	dir := t.TempDir()
+	_, pub := makeSSHKey(t, dir)
+	id, err := age.GenerateHybridIdentity()
+	require.NoError(t, err)
+	pq := id.Recipient().String()
+	plain := filepath.Join(dir, "msg.txt")
+	require.NoError(t, os.WriteFile(plain, []byte("data"), 0o600))
+
+	// encrypt runs the command with AGE_PQC_WARNINGS set explicitly, so a value in
+	// the developer's or CI's environment cannot decide the outcome.
+	encrypt := func(t *testing.T, warnings string, recipients ...string) (out, stderr string, err error) {
+		t.Helper()
+		t.Setenv("AGE_PQC_WARNINGS", warnings)
+		out = filepath.Join(t.TempDir(), "msg.age")
+		var buf bytes.Buffer
+		c := Encrypt(&Config{DefaultRecipients: recipients}, discardLogger())
+		c.SetErr(&buf)
+		require.NoError(t, c.Flags().Set("input", plain))
+		require.NoError(t, c.Flags().Set("output", out))
+		err = c.RunE(c, nil)
+		return out, buf.String(), err
+	}
+
+	t.Run("classic recipient warns", func(t *testing.T) {
+		out, stderr, err := encrypt(t, "", pub)
+		require.NoError(t, err)
+		assert.Contains(t, stderr, "Warning: "+out, "the warning must name the file it is about")
+		assert.Contains(t, stderr, "not post-quantum")
+		assert.Contains(t, stderr, "https://age-encryption.org/pq-warning")
+	})
+	t.Run("X25519 recipient warns", func(t *testing.T) {
+		// A classic age public key from age's own test data (cmd/age/testdata/x25519.txt).
+		// It is a public key, so the literal holds nothing secret.
+		_, stderr, err := encrypt(t, "", "age1xmwwc06ly3ee5rytxm9mflaz2u56jjj36s0mypdrwsvlul66mv4q47ryef")
+		require.NoError(t, err)
+		assert.Contains(t, stderr, "not post-quantum")
+	})
+	t.Run("silenced", func(t *testing.T) {
+		_, stderr, err := encrypt(t, "SILENCE_I_KNOW_ITS_NOT_SAFE", pub)
+		require.NoError(t, err)
+		assert.Empty(t, stderr)
+	})
+	t.Run("post-quantum recipient does not warn", func(t *testing.T) {
+		_, stderr, err := encrypt(t, "", pq)
+		require.NoError(t, err)
+		assert.Empty(t, stderr)
+	})
+	t.Run("failed encrypt does not warn", func(t *testing.T) {
+		out, stderr, err := encrypt(t, "", pub, pq)
+		require.ErrorContains(t, err, "can't mix post-quantum and classic recipients")
+		assert.Empty(t, stderr)
+		assert.NoFileExists(t, out)
+	})
 }
 
 // An empty recipient from config must surface parseRecipients's error through Encrypt's RunE.
