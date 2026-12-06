@@ -133,6 +133,7 @@ func Encrypt(cfg *Config, log *slog.Logger) *cobra.Command {
 			}
 
 			log.Info("Encryption successful")
+			warnNotPostQuantum(cmd.ErrOrStderr(), output, recips)
 			return nil
 		},
 	}
@@ -142,6 +143,34 @@ func Encrypt(cfg *Config, log *slog.Logger) *cobra.Command {
 	cmd.Flags().String("github-user", "", "GitHub username to fetch public keys for encryption")
 	cmd.Flags().BoolP("force", "f", false, "Overwrite the output file if it already exists")
 	return cmd
+}
+
+// pqcSilence is the AGE_PQC_WARNINGS value with which the age and rage CLIs silence
+// their post-quantum warning; a honors the same opt-out.
+const pqcSilence = "SILENCE_I_KNOW_ITS_NOT_SAFE"
+
+// warnNotPostQuantum tells the user, on w, that output was just encrypted to
+// recipients that are not post-quantum (SSH or X25519 keys), so a future quantum
+// computer could decrypt it. age refuses to mix the two kinds, so after a
+// successful encrypt either every recipient is post-quantum or none is.
+//
+// w is the command's stderr, not the JSON log: the log is a file nobody watches
+// during a run. A failed write is ignored, because the file has already been
+// renamed into place and failing the command would report a written file as a
+// failed encryption.
+func warnNotPostQuantum(w io.Writer, output string, recips []age.Recipient) {
+	if os.Getenv("AGE_PQC_WARNINGS") == pqcSilence {
+		return
+	}
+	classic := slices.ContainsFunc(recips, func(r age.Recipient) bool {
+		_, pq := r.(*age.HybridRecipient)
+		return !pq
+	})
+	if !classic {
+		return
+	}
+	_, _ = fmt.Fprintf(w, "Warning: %s could be decrypted by a future quantum computer: its recipients are "+
+		"SSH or X25519 keys, which are not post-quantum. See https://age-encryption.org/pq-warning\n", output)
 }
 
 // collectRecipients gathers recipients from config defaults, the --recipient flag,
@@ -363,7 +392,7 @@ func parseRecipients(inputs []string) ([]age.Recipient, error) {
 // form at all (https://age-encryption.org/pq-warning). The deprecation changes no
 // runtime behavior, and encrypting to a GitHub user's SSH keys is what this tool is
 // for, so both stay supported and the two SA1019 reports are suppressed on their
-// lines.
+// lines. Encrypt tells the user instead: see warnNotPostQuantum.
 func parseRecipient(s string) (age.Recipient, error) {
 	switch {
 	case strings.HasPrefix(s, "ssh-"):
