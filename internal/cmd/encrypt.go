@@ -317,7 +317,8 @@ func linesForInput(in string) ([]string, error) {
 
 // parseRecipients resolves each input into one or more age recipients. An input
 // is either a public-key file (an SSH .pub file or a recipients file, one key per
-// line) or a literal recipient string (an "ssh-..." key line or an "age1..." key).
+// line) or a literal recipient string (an "ssh-..." key line, a post-quantum
+// "age1pq1..." key, or a classic "age1..." key).
 func parseRecipients(inputs []string) ([]age.Recipient, error) {
 	var recipients []age.Recipient
 	for _, in := range inputs {
@@ -353,19 +354,25 @@ func parseRecipients(inputs []string) ([]age.Recipient, error) {
 	return recipients, nil
 }
 
-// parseRecipient parses a single recipient line: an SSH public key ("ssh-...") or
-// a native age recipient ("age1...").
+// parseRecipient parses a single recipient line: an SSH public key ("ssh-..."), a
+// post-quantum age recipient ("age1pq1...") or a classic X25519 one ("age1...").
+// The age1pq1 case must come before the default: those keys also begin with "age1".
 //
-// age v1.4.0 deprecates both parsers because neither key type is post-quantum, and
-// offers no replacement for either: SSH keys have no post-quantum form at all
-// (https://age-encryption.org/pq-warning). The deprecation changes no runtime
-// behavior, and encrypting to a GitHub user's SSH keys is what this tool is for, so
-// both stay supported and the two SA1019 reports are suppressed on their lines.
+// age v1.4.0 deprecates the SSH and X25519 parsers because neither key type is
+// post-quantum, and offers no replacement for either: SSH keys have no post-quantum
+// form at all (https://age-encryption.org/pq-warning). The deprecation changes no
+// runtime behavior, and encrypting to a GitHub user's SSH keys is what this tool is
+// for, so both stay supported and the two SA1019 reports are suppressed on their
+// lines.
 func parseRecipient(s string) (age.Recipient, error) {
-	if strings.HasPrefix(s, "ssh-") {
+	switch {
+	case strings.HasPrefix(s, "ssh-"):
 		return agessh.ParseRecipient(s) //nolint:staticcheck // SA1019: deliberate, see the doc comment
+	case strings.HasPrefix(s, "age1pq1"):
+		return age.ParseHybridRecipient(s)
+	default:
+		return age.ParseX25519Recipient(s) //nolint:staticcheck // SA1019: deliberate, see the doc comment
 	}
-	return age.ParseX25519Recipient(s) //nolint:staticcheck // SA1019: deliberate, see the doc comment
 }
 
 // encryptFile encrypts input to output for the given recipients, writing the age

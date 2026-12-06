@@ -131,6 +131,59 @@ func TestParseRecipients_SecretKeyIsRefusedUnquoted(t *testing.T) {
 	}
 }
 
+// An age1pq1 recipient, literal or in a recipients file, parses to a post-quantum
+// HybridRecipient, and the file encrypted to it opens with the matching identity.
+func TestParseRecipients_PostQuantum(t *testing.T) {
+	id, err := age.GenerateHybridIdentity()
+	require.NoError(t, err)
+	pq := id.Recipient().String()
+	dir := t.TempDir()
+	recipientsFile := filepath.Join(dir, "recipients.txt")
+	require.NoError(t, os.WriteFile(recipientsFile, []byte(pq+"\n"), 0o600))
+
+	for name, input := range map[string]string{"literal": pq, "file": recipientsFile} {
+		recips, err := parseRecipients([]string{input})
+		require.NoError(t, err, name)
+		require.Len(t, recips, 1, name)
+		assert.IsType(t, &age.HybridRecipient{}, recips[0], name)
+	}
+
+	recips, err := parseRecipients([]string{pq})
+	require.NoError(t, err)
+	plain := filepath.Join(dir, "msg.txt")
+	require.NoError(t, os.WriteFile(plain, []byte("pq secret"), 0o600))
+	enc := filepath.Join(dir, "msg.age")
+	require.NoError(t, encryptFile(plain, enc, recips))
+
+	f, err := os.Open(enc) // #nosec G304 -- test temp path
+	require.NoError(t, err)
+	defer func() { _ = f.Close() }()
+	r, err := age.Decrypt(f, id)
+	require.NoError(t, err)
+	got, err := io.ReadAll(r)
+	require.NoError(t, err)
+	assert.Equal(t, "pq secret", string(got))
+}
+
+// age refuses to mix post-quantum and classic recipients: the classic one would
+// leave the file only as strong as itself. The refusal must fail closed, with an
+// error and no output file.
+func TestEncryptFile_MixedPostQuantumAndClassicFails(t *testing.T) {
+	dir := t.TempDir()
+	_, pub := makeSSHKey(t, dir)
+	id, err := age.GenerateHybridIdentity()
+	require.NoError(t, err)
+
+	recips, err := parseRecipients([]string{pub, id.Recipient().String()})
+	require.NoError(t, err)
+	plain := filepath.Join(dir, "msg.txt")
+	require.NoError(t, os.WriteFile(plain, []byte("data"), 0o600))
+	enc := filepath.Join(dir, "msg.age")
+
+	assert.ErrorContains(t, encryptFile(plain, enc, recips), "can't mix post-quantum and classic recipients")
+	assert.NoFileExists(t, enc)
+}
+
 // An empty recipient from config must surface parseRecipients's error through Encrypt's RunE.
 func TestEncryptCmd_BuildArgsError(t *testing.T) {
 	in := filepath.Join(t.TempDir(), "in.txt")
