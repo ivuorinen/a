@@ -44,7 +44,7 @@ jactionlint = "2.7.0"
 # --- build and release ---------------------------------------------------------
 goreleaser = "2.20.3"
 # Runs .pre-commit-config.yaml, both as the git hook and as `mise run lint`.
-prek = "0.5.12"
+prek = "0.6.0"
 # goreleaser shells out to these during `mise run release` and in release.yml:
 # `signs.cmd: cosign` and the `sboms` block (syft). Without them a local release
 # run skips or fails those stages, so a snapshot build would not exercise what CI
