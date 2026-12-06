@@ -347,11 +347,17 @@ func parseRecipients(inputs []string) ([]age.Recipient, error) {
 
 // parseRecipient parses a single recipient line: an SSH public key ("ssh-...") or
 // a native age recipient ("age1...").
+//
+// age v1.4.0 deprecates both parsers because neither key type is post-quantum, and
+// offers no replacement for either: SSH keys have no post-quantum form at all
+// (https://age-encryption.org/pq-warning). The deprecation changes no runtime
+// behavior, and encrypting to a GitHub user's SSH keys is what this tool is for, so
+// both stay supported and the two SA1019 reports are suppressed on their lines.
 func parseRecipient(s string) (age.Recipient, error) {
 	if strings.HasPrefix(s, "ssh-") {
-		return agessh.ParseRecipient(s)
+		return agessh.ParseRecipient(s) //nolint:staticcheck // SA1019: deliberate, see the doc comment
 	}
-	return age.ParseX25519Recipient(s)
+	return age.ParseX25519Recipient(s) //nolint:staticcheck // SA1019: deliberate, see the doc comment
 }
 
 // encryptFile encrypts input to output for the given recipients, writing the age
