@@ -83,15 +83,21 @@ func parseSSHIdentity(keyPath string, pem []byte) (age.Identity, error) {
 }
 
 // parseIdentities turns the key file at keyPath into age identities. A PEM file
-// ("-----BEGIN ...") is an SSH private key; anything else is read as an age
-// identity file, one AGE-SECRET-KEY-PQ-1... or AGE-SECRET-KEY-1... key per line.
-// That is the split the age CLI makes, minus its passphrase-encrypted identity
-// files, which are not supported here.
+// is an SSH private key; anything else is read as an age identity file, one
+// AGE-SECRET-KEY-PQ-1... or AGE-SECRET-KEY-1... key per line. Passphrase-encrypted
+// age identity files are not supported.
+//
+// A file is PEM when a line starts with "-----BEGIN", not only its first line.
+// The SSH parser (pem.Decode) skips any text before that line, so key files with
+// a preamble, such as openssl's "Bag Attributes", decrypted before age identity
+// files were accepted here; checking the first line alone, as the age CLI does,
+// sent them to the age parser, which rejected them. No age identity file has
+// such a line: its lines are blank, "#" comments or keys.
 //
 // age.ParseIdentities never quotes key material in its errors, so they are safe
 // for tryAllKeys to log.
 func parseIdentities(keyPath string, data []byte) ([]age.Identity, error) {
-	if bytes.HasPrefix(bytes.TrimSpace(data), []byte("-----BEGIN")) {
+	if bytes.HasPrefix(bytes.TrimSpace(data), []byte("-----BEGIN")) || bytes.Contains(data, []byte("\n-----BEGIN")) {
 		identity, err := parseSSHIdentity(keyPath, data)
 		if err != nil {
 			return nil, err

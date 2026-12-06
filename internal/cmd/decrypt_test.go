@@ -55,6 +55,34 @@ func TestDecryptCmd_AgeIdentityFile(t *testing.T) {
 	assert.NoFileExists(t, wrongOut)
 }
 
+// The SSH key parser skips any text before a "-----BEGIN" line (pem.Decode), so
+// an SSH key file with a preamble, such as the "Bag Attributes" lines openssl
+// writes when it exports a key, decrypted before age identity files were accepted.
+// It must still reach the SSH parser instead of being read as an age identity file.
+func TestTryDecrypt_SSHKeyWithPreamble(t *testing.T) {
+	dir := t.TempDir()
+	priv, pub := makeSSHKey(t, dir)
+	recips, err := parseRecipients([]string{pub})
+	require.NoError(t, err)
+	plain := filepath.Join(dir, "msg.txt")
+	require.NoError(t, os.WriteFile(plain, []byte("preamble"), 0o600))
+	enc := filepath.Join(dir, "msg.age")
+	require.NoError(t, encryptFile(plain, enc, recips))
+
+	key, err := os.ReadFile(priv) // #nosec G304 -- test temp path
+	require.NoError(t, err)
+	withPreamble := filepath.Join(dir, "id_preamble")
+	preamble := []byte("Bag Attributes\n    friendlyName: test\n")
+	// #nosec G703 -- test temp path
+	require.NoError(t, os.WriteFile(withPreamble, append(preamble, key...), 0o600))
+
+	out := filepath.Join(dir, "msg.dec")
+	require.NoError(t, tryDecrypt(withPreamble, out, enc))
+	got, err := os.ReadFile(out) // #nosec G304 -- test temp path
+	require.NoError(t, err)
+	assert.Equal(t, "preamble", string(got))
+}
+
 // A failed decrypt (tampered ciphertext) must not leak plaintext to the output
 // path, must not clobber a pre-existing file there, and must leave no temp files.
 func TestTryDecrypt_FailureLeavesNoPlaintext(t *testing.T) {
