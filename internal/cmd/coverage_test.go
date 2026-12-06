@@ -299,6 +299,22 @@ func TestTryDecrypt_PreWriteFailures(t *testing.T) {
 		require.NoError(t, os.WriteFile(junk, []byte("not a key at all\n"), 0o600))
 		err := tryDecrypt(junk, filepath.Join(t.TempDir(), "o"), enc)
 		assert.ErrorContains(t, err, "parsing key")
+		// Not PEM, so it is read as an age identity file, and age's error says so.
+		assert.ErrorContains(t, err, "unknown identity type")
+	})
+
+	t.Run("malformed PEM key", func(t *testing.T) {
+		// PEM-framed, so it takes the SSH path the junk above no longer reaches.
+		// The block type is made up: a real private-key header here would trip the
+		// detect-private-key hook.
+		bad := filepath.Join(t.TempDir(), "id_bad")
+		require.NoError(
+			t,
+			os.WriteFile(bad, []byte("-----BEGIN NOT A KEY-----\n!!!\n-----END NOT A KEY-----\n"), 0o600),
+		)
+		err := tryDecrypt(bad, filepath.Join(t.TempDir(), "o"), enc)
+		assert.ErrorContains(t, err, "parsing key")
+		assert.ErrorContains(t, err, "ssh:", "a PEM file must be parsed as an SSH key")
 	})
 
 	t.Run("missing input", func(t *testing.T) {

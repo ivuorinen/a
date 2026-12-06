@@ -7,9 +7,53 @@ import (
 	"path/filepath"
 	"testing"
 
+	"filippo.io/age"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// A post-quantum file round-trips through the commands: encrypt to an age1pq1
+// recipient, then decrypt with the age identity file passed as --ssh-key. An
+// identity the file was not encrypted to must fail without writing the output.
+func TestDecryptCmd_AgeIdentityFile(t *testing.T) {
+	dir := t.TempDir()
+	id, err := age.GenerateHybridIdentity()
+	require.NoError(t, err)
+	identityFile := filepath.Join(dir, "key.txt")
+	keygenOutput := "# public key: " + id.Recipient().String() + "\n" + id.String() + "\n"
+	require.NoError(t, os.WriteFile(identityFile, []byte(keygenOutput), 0o600))
+
+	plain := filepath.Join(dir, "msg.txt")
+	require.NoError(t, os.WriteFile(plain, []byte("pq round trip"), 0o600))
+	enc := filepath.Join(dir, "msg.txt.age")
+	e := Encrypt(&Config{}, discardLogger())
+	require.NoError(t, e.Flags().Set("input", plain))
+	require.NoError(t, e.Flags().Set("output", enc))
+	require.NoError(t, e.Flags().Set("recipient", id.Recipient().String()))
+	require.NoError(t, e.RunE(e, nil))
+
+	decrypt := func(keyFile, output string) error {
+		d := Decrypt(&Config{}, discardLogger())
+		require.NoError(t, d.Flags().Set("input", enc))
+		require.NoError(t, d.Flags().Set("output", output))
+		require.NoError(t, d.Flags().Set("ssh-key", keyFile))
+		return d.RunE(d, nil)
+	}
+
+	dec := filepath.Join(dir, "msg.dec")
+	require.NoError(t, decrypt(identityFile, dec))
+	got, err := os.ReadFile(dec) // #nosec G304 -- test temp path
+	require.NoError(t, err)
+	assert.Equal(t, "pq round trip", string(got))
+
+	other, err := age.GenerateHybridIdentity()
+	require.NoError(t, err)
+	otherFile := filepath.Join(dir, "other.txt")
+	require.NoError(t, os.WriteFile(otherFile, []byte(other.String()+"\n"), 0o600))
+	wrongOut := filepath.Join(dir, "wrong.dec")
+	assert.Error(t, decrypt(otherFile, wrongOut), "an identity the file was not encrypted to must fail")
+	assert.NoFileExists(t, wrongOut)
+}
 
 // A failed decrypt (tampered ciphertext) must not leak plaintext to the output
 // path, must not clobber a pre-existing file there, and must leave no temp files.
