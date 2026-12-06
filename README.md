@@ -1,6 +1,7 @@
 # a — age encryption wrapper
 
-A small CLI that encrypts and decrypts files with your SSH keys using the
+A small CLI that encrypts and decrypts files with your SSH keys or age keys —
+post-quantum ones included — using the
 [age](https://github.com/FiloSottile/age) format. age is built in as a Go
 library, so **no external `age` binary is needed** — one self-contained tool.
 It can pull recipients' public keys straight from GitHub, keeps settings in a
@@ -118,9 +119,9 @@ run and print the `chmod` to apply.
 
 | Key | Description |
 | --- | --- |
-| `ssh_key_path` | Private key used for decryption; if empty, `~/.ssh/id_*` keys are tried in turn |
+| `ssh_key_path` | SSH private key or age identity file used for decryption; if empty, `~/.ssh/id_*` keys are tried in turn |
 | `github_user` | Default GitHub user whose published keys are added as recipients |
-| `default_recipients` | Public-key files or key strings always added as recipients |
+| `default_recipients` | Public-key files or key strings (`ssh-…`, `age1pq1…`, `age1…`) always added as recipients |
 | `cache_ttl_minutes` | Lifetime of cached GitHub keys, in minutes. Default `120`, which `a config rem cache_ttl_minutes` restores; zero or negative disables caching entirely |
 | `log_file_path` | JSON log of every encrypt and decrypt, including file paths and recipients (see below) |
 
@@ -132,6 +133,44 @@ Fetched GitHub keys are cached (mode `0600`) in the user cache dir
 (`~/.cache/a/<user>.keys` on Linux, under `$XDG_CACHE_HOME/a/` if that is set)
 for `cache_ttl_minutes`, avoiding a network request on every encryption. Delete
 the file to force a refresh before the TTL expires.
+
+## Post-quantum keys
+
+SSH keys and classic `age1…` keys are not post-quantum: a file encrypted to them
+could be decrypted by a future quantum computer. After encrypting to such keys,
+`a` prints a warning on stderr:
+
+```text
+Warning: message.txt.age could be decrypted by a future quantum computer: its recipients are SSH or X25519 keys, which are not post-quantum. See https://age-encryption.org/pq-warning
+```
+
+Set `AGE_PQC_WARNINGS=SILENCE_I_KNOW_ITS_NOT_SAFE` to silence it; the `age` and
+`rage` CLIs honor the same setting.
+
+SSH keys have no post-quantum form, so encrypting to a GitHub user's published
+keys always prints the warning. For post-quantum encryption, use an age key pair
+from `age-keygen`, which generates post-quantum keys by default from age v1.4.0:
+
+```bash
+age-keygen -o key.txt                       # the identity file: keep it private
+age-keygen -y key.txt > key.pub             # its public key, age1pq1…
+a config set ssh_key_path key.txt           # decrypt with the identity file
+a config set default_recipients key.pub     # encrypt to the public key
+```
+
+- `--ssh-key` and `ssh_key_path` take an age identity file as well as an SSH
+  key. With neither set, `decrypt` only tries `~/.ssh/id_*`, so name the
+  identity file.
+- age refuses to encrypt one file to post-quantum and classic keys together,
+  since the classic key would leave the file only as strong as itself. A
+  post-quantum recipient next to `github_user` or an SSH default recipient makes
+  `encrypt` fail; drop one of them.
+- Give the public key as the recipient, never `key.txt` itself: `a` refuses a
+  secret key passed as a recipient, without printing it.
+- Passphrase-encrypted identity files are not supported.
+
+See [age and post-quantum cryptography](https://age-encryption.org/pq-warning)
+for the background.
 
 ## Development
 
