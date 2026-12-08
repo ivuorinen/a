@@ -548,7 +548,7 @@ Copyright 2025 The go-yaml Project Contributors
 http://www.apache.org/licenses/LICENSE-2.0
 ```
 
-## golang.org/x/crypto v0.59.0 — LICENSE
+## golang.org/x/crypto v0.60.0 — LICENSE
 
 ```text
 Copyright 2009 The Go Authors.
