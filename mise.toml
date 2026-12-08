@@ -42,7 +42,7 @@ shellcheck = "0.12.0"
 jactionlint = "2.7.0"
 
 # --- build and release ---------------------------------------------------------
-goreleaser = "2.20.3"
+goreleaser = "2.20.4"
 # Runs .pre-commit-config.yaml, both as the git hook and as `mise run lint`.
 prek = "0.6.0"
 # goreleaser shells out to these during `mise run release` and in release.yml:
