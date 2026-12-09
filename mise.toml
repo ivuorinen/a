@@ -31,7 +31,7 @@ golangci-lint = "2.15.0"
 
 # --- formatters and linters the git hooks run ------------------------------------
 # rumdl takes its rule settings from .markdownlint.json.
-rumdl = "0.3.10"
+rumdl = "v0.3.11"
 yamlfmt = "0.21.0"
 shfmt = "3.15.0"
 shellcheck = "0.12.0"
