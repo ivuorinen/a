@@ -39,7 +39,7 @@ shellcheck = "0.12.0"
 # permissions, insecure commands), and `run:` blocks are shellchecked with the
 # shellcheck above. With CodeQL's actions analysis that covers what checkov checked
 # here -- the workflows are this repository's only IaC -- so checkov is not pinned.
-jactionlint = "2.7.0"
+jactionlint = "v2.7.1"
 
 # --- build and release ---------------------------------------------------------
 goreleaser = "2.20.4"
