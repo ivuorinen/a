@@ -19,4 +19,4 @@ jobs:
       issues: write # comment on and close stale issues
       pull-requests: write # comment on and close stale PRs
     steps:
-      - uses: ivuorinen/actions/stale@25ab79d4ecf2a85c66000e43ac6fee7adf02b818 # v2026.11.30
+      - uses: ivuorinen/actions/stale@c2e2ccede917b5f083bc91fab614bfde03de029b # v2026.12.10
