@@ -548,7 +548,7 @@ Copyright 2025 The go-yaml Project Contributors
 http://www.apache.org/licenses/LICENSE-2.0
 ```
 
-## golang.org/x/crypto v0.61.0 — LICENSE
+## golang.org/x/crypto v0.60.0 — LICENSE
 
 ```text
 Copyright 2009 The Go Authors.
@@ -580,7 +580,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-## golang.org/x/sys v0.51.0 — LICENSE
+## golang.org/x/sys v0.50.0 — LICENSE
 
 ```text
 Copyright 2009 The Go Authors.
@@ -612,7 +612,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-## golang.org/x/term v0.49.0 — LICENSE
+## golang.org/x/term v0.48.0 — LICENSE
 
 ```text
 Copyright 2009 The Go Authors.
