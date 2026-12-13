@@ -20,7 +20,7 @@
 # toolchain newer than the Go this binary was built with makes it refuse the
 # module ("the Go language version used to build golangci-lint is lower than
 # the targeted Go version"), so a toolchain bump may need a golangci-lint bump.
-golangci-lint = "2.15.0"
+golangci-lint = "2.16.0"
 # No aqua/registry entry, so this builds from source with go.mod's Go.
 "go:golang.org/x/vuln/cmd/govulncheck" = "1.9.0"
 # Branch and condition coverage, which `go test -cover` does not measure: it
