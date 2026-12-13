@@ -40,7 +40,7 @@ jobs:
         # The versions `mise run release` uses locally.
         uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
         with:
-          version: 2026.12.3
+          version: 2026.12.6
           cache: false # release builds must not trust a cache poisonable from lower-privilege runs
 
       - name: Run GoReleaser
