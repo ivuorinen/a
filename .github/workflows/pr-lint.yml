@@ -22,4 +22,4 @@ jobs:
     steps:
       - name: Run PR Lint
         # https://github.com/ivuorinen/actions
-        uses: ivuorinen/actions/pr-lint@b023933b30728eb454c13a40fbeb540c78333e36 # v2026.12.13
+        uses: ivuorinen/actions/pr-lint@52369057f19e3ab316f568973e8c8516b3429a1c # v2026.12.15
