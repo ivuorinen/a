@@ -50,7 +50,7 @@ prek = "0.6.1"
 # run skips or fails those stages, so a snapshot build would not exercise what CI
 # does.
 cosign = "3.1.6"
-syft = "1.57.2"
+syft = "1.58.0"
 
 [settings]
 # Go has no entry in [tools]: mise reads its version from go.mod instead, so
