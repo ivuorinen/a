@@ -1,9 +1,45 @@
 #!/usr/bin/env bash
-#MISE description="Rehearse a release with GoReleaser (snapshot, nothing published)"
-# No --skip-publish: GoReleaser v2 removed the individual --skip-* flags in
-# favour of --skip=<option>, so the pinned version rejected the whole command
-# with "unknown flag" and this rehearsal never ran. --snapshot already implies
-# --skip=announce,publish,validate, so nothing needs to replace it.
+#MISE description="Tag the next version and push it; the release workflow publishes it"
+# Pushing the tag is the release: release.yml builds, signs and publishes it.
+# HEAD must be exactly origin's main, read from FETCH_HEAD: fetch updates the
+# origin/main ref only when the fetch refspec maps main. A tag carries the
+# commits it points at, and the branch ruleset does not cover tags, so tagging
+# unpushed work would publish it without a pull request.
 set -euo pipefail
 
-goreleaser release --clean --snapshot
+if ! git diff --quiet || ! git diff --cached --quiet; then
+  echo "Error: working tree is not clean" >&2
+  exit 1
+fi
+if [ "$(git rev-parse --abbrev-ref HEAD)" != "main" ]; then
+  echo "Error: not on main branch" >&2
+  exit 1
+fi
+git fetch --quiet --tags origin main
+if [ "$(git rev-parse HEAD)" != "$(git rev-parse FETCH_HEAD)" ]; then
+  echo "Error: main is not the same commit as origin/main" >&2
+  exit 1
+fi
+
+tag=$(svu next --tag.pattern 'v*')
+
+# Go ignores a v2+ tag unless the module path ends in the same /vN, so
+# `go install ...@latest` would stay on v1. Renovate marks no update breaking
+# (github>ivuorinen/renovate-config), so a major comes from a commit marked
+# `!` or `BREAKING CHANGE:` by hand; stop if the module path did not move with it.
+major=${tag%%.*}
+module=$(go list -m)
+if [[ "$major" != v[01] && "$module" != */"$major" ]]; then
+  echo "Error: svu picked $tag, but the module path $module does not end in /$major" >&2
+  echo "Commits marked breaking since the last tag:" >&2
+  git log "$(svu current --tag.pattern 'v*')..HEAD" --format='  %h %s' \
+    --extended-regexp --grep='^[a-z]+(\([^)]*\))?!:' --grep='BREAKING[ -]CHANGE:' >&2
+  echo "Move the module path to $module/$major, or, if no commit warrants a major, push the tag by hand:" >&2
+  echo "  git tag -a vX.Y.Z -m 'Release vX.Y.Z' && git push origin vX.Y.Z" >&2
+  exit 1
+fi
+
+echo "Releasing $tag..."
+git tag -a "$tag" -m "Release $tag"
+git push origin "$tag"
+echo "Tag $tag pushed. GitHub Actions will build, sign and publish the release."

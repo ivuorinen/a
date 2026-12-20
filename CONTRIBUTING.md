@@ -74,3 +74,26 @@ breaking change with `!` (`feat!: …`).
 dependency review. The `Test` workflow's `Test` job runs the tests, `conditions`
 and `vuln`, verifies the notices, and builds every release target; its `Lint`
 job runs every git hook.
+
+## Releasing
+
+```bash
+mise run snapshot # optional: build an unsigned release into dist/
+mise run release
+```
+
+`mise run release` tags the next version and pushes the tag; the `Release`
+workflow then builds, signs and publishes it. The task stops unless `main` is
+clean and the same commit as `origin/main`.
+
+[svu](https://github.com/caarlos0/svu) picks the version from the commits since
+the last tag: `fix:` bumps the patch, `feat:` the minor, and a breaking change
+(`feat!:`, `BREAKING CHANGE:`) the major. When no commit warrants a release, svu
+returns the current tag and the task stops with "already exists".
+
+A major version comes only from a commit marked breaking by hand: the shared
+Renovate preset marks no update breaking, including dependency majors, and its
+`test/check-commit-messages.mjs` fails on a `!` prefix. Go ignores a `v2` tag
+unless the module path ends in `/v2`, so the task stops when svu picks a major
+version the path does not match, and lists the commits marked breaking. Move the
+module path, or push the right tag by hand.

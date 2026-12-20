@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+#MISE description="Build, sign and publish the release for the pushed tag (CI only)"
+# release.yml runs this on a pushed v*.*.* tag. The README's verify command
+# expects the workflow's signing identity, so this refuses to run anywhere else.
+set -euo pipefail
+
+if [ "${GITHUB_ACTIONS:-}" != "true" ]; then
+  echo "Error: releases are published by CI; run 'mise run release' to push a tag" >&2
+  exit 1
+fi
+goreleaser release --clean

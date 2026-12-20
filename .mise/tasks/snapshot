@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+#MISE description="Build an unsigned snapshot release into dist/ (nothing published)"
+# --snapshot implies --skip=announce,publish,validate but still signs. Keyless
+# cosign outside CI signs with a personal identity and records it in Sigstore's
+# public transparency log, so signing is skipped here.
+set -euo pipefail
+
+goreleaser release --clean --snapshot --skip=sign
