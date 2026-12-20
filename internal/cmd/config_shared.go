@@ -115,21 +115,36 @@ func writeBytes(data []byte) func(io.Writer) error {
 	}
 }
 
-// userConfigDir resolves the base configuration directory for goos.
+// userDir resolves a per-user base directory: the config directory from
+// XDG_CONFIG_HOME, or the cache directory from XDG_CACHE_HOME.
+//
+// Outside darwin, std (os.UserConfigDir or os.UserCacheDir) already reads env
+// first, so it answers. On darwin std ignores the XDG variables, which left a
+// config or cache relocated with them unused there, so env is read here first
+// and macOS's own ~/Library/<darwinDir> is the default. A relative env is
+// refused, as std refuses it, because it would resolve against whatever
+// directory a command runs from; an unresolvable home is an error rather than
+// the relative "Library/<darwinDir>". The messages are std's, so both platforms
+// name the same variables.
 //
 // Parameterized on goos rather than reading runtime.GOOS directly so the darwin
-// branch is reachable from a test on any platform; the sole caller passes
+// branch is reachable from a test on any platform; the callers pass
 // runtime.GOOS.
-func userConfigDir(goos string) (string, error) {
-	// Personal preference, I don't like the "$HOME/Library/Application Support/" path
-	if goos == "darwin" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", fmt.Errorf("resolving home directory for the config path: %w", err)
-		}
-		return filepath.Join(home, ".config"), nil
+func userDir(goos, env, darwinDir string, std func() (string, error)) (string, error) {
+	if goos != "darwin" {
+		return std()
 	}
-	return os.UserConfigDir()
+	if dir := os.Getenv(env); dir != "" {
+		if !filepath.IsAbs(dir) {
+			return "", fmt.Errorf("path in $%s is relative", env)
+		}
+		return dir, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("neither $%s nor $HOME are defined", env)
+	}
+	return filepath.Join(home, "Library", darwinDir), nil
 }
 
 // Config represents the application's YAML configuration.
@@ -153,7 +168,7 @@ type ConfigPaths struct {
 
 // InitConfigPaths initializes configuration and cache directories and returns their paths.
 func InitConfigPaths() (ConfigPaths, error) {
-	configDir, err := userConfigDir(runtime.GOOS)
+	configDir, err := userDir(runtime.GOOS, "XDG_CONFIG_HOME", "Application Support", os.UserConfigDir)
 	if err != nil {
 		return ConfigPaths{}, err
 	}
@@ -172,7 +187,7 @@ func InitConfigPaths() (ConfigPaths, error) {
 		}
 	}
 
-	cacheBase, err := os.UserCacheDir()
+	cacheBase, err := userDir(runtime.GOOS, "XDG_CACHE_HOME", "Caches", os.UserCacheDir)
 	if err != nil {
 		return ConfigPaths{}, err
 	}
@@ -189,7 +204,7 @@ func InitConfigPaths() (ConfigPaths, error) {
 
 // LoadConfig loads configuration from the YAML file.
 //
-// cfgFile is supplied by InitConfigPaths (derived from os.UserConfigDir), not from
+// cfgFile is supplied by InitConfigPaths (derived from userDir), not from
 // user input, so it is trusted. InitConfigPaths also writes the default file on
 // first run, so a missing file here is an error. A separate in-memory default
 // for that case used to disagree with the written one (cache TTL 0, i.e.
@@ -208,7 +223,7 @@ func LoadConfig(cfgFile string) (*Config, error) {
 			"config file %s is group/other accessible (perms %#o); fix it with: chmod 600 %s",
 			cfgFile, perm, cfgFile)
 	}
-	// #nosec G304 -- cfgFile is supplied by InitConfigPaths (os.UserConfigDir-derived), not user input
+	// #nosec G304 -- cfgFile is supplied by InitConfigPaths (userDir-derived), not user input
 	data, err := os.ReadFile(cfgFile)
 	if err != nil {
 		return nil, err
@@ -233,8 +248,8 @@ func LoadConfig(cfgFile string) (*Config, error) {
 //
 // The state directory follows $XDG_STATE_HOME (default ~/.local/state) rather
 // than a hardcoded ~/.state, which is not a location any specification defines.
-// The config and cache paths already honor their XDG variables via
-// os.UserConfigDir/os.UserCacheDir; the log opting out stranded state in
+// The config and cache paths already honor their XDG variables via userDir;
+// the log opting out stranded state in
 // ~/.state whenever a user relocated the other two. The standard library has no
 // os.UserStateDir, so this is resolved by hand.
 func applyConfigDefaults(cfg *Config) error {

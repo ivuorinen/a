@@ -309,7 +309,7 @@ func readKeyCache(cachePath string, ttlMinutes int) ([]string, bool) {
 	if time.Since(info.ModTime()) > time.Duration(min(ttlMinutes, maxCacheTTLMinutes))*time.Minute {
 		return nil, false
 	}
-	// #nosec G304 -- cachePath is cfg.CacheDir (os.UserCacheDir-derived) joined with a validated GitHub username
+	// #nosec G304 -- cachePath is cfg.CacheDir (userDir-derived) joined with a validated GitHub username
 	data, err := os.ReadFile(cachePath)
 	if err != nil {
 		return nil, false

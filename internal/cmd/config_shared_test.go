@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -115,6 +116,26 @@ func TestInitConfigPaths_Full(t *testing.T) {
 	reloaded, err := LoadConfig(paths.ConfigFile)
 	require.NoError(t, err)
 	assert.Equal(t, "keepme", reloaded.GitHubUser, "existing config must not be overwritten")
+}
+
+// With no XDG variable set, the config and cache take the platform's own default:
+// macOS's ~/Library locations, ~/.config and ~/.cache elsewhere. On macOS this
+// fails if InitConfigPaths swaps "Application Support" and "Caches".
+func TestInitConfigPaths_Defaults(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("XDG_CACHE_HOME", "")
+	configBase, cacheBase := ".config", ".cache"
+	if runtime.GOOS == "darwin" {
+		configBase = filepath.Join("Library", "Application Support")
+		cacheBase = filepath.Join("Library", "Caches")
+	}
+
+	paths, err := InitConfigPaths()
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(home, configBase, "a", "config.yaml"), paths.ConfigFile)
+	assert.Equal(t, filepath.Join(home, cacheBase, "a"), paths.CacheDir)
 }
 
 func TestScanSSHPrivateKeys(t *testing.T) {
