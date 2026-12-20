@@ -7,7 +7,9 @@
 # unpushed work would publish it without a pull request.
 set -euo pipefail
 
-if ! git diff --quiet || ! git diff --cached --quiet; then
+# --porcelain, not git diff: diff compares tracked files only, so a new file
+# left out of a commit would pass and be missing from the tagged release.
+if [ -n "$(git status --porcelain)" ]; then
   echo "Error: working tree is not clean" >&2
   exit 1
 fi
@@ -28,7 +30,8 @@ tag=$(svu next --tag.pattern 'v*')
 # (github>ivuorinen/renovate-config), so a major comes from a commit marked
 # `!` or `BREAKING CHANGE:` by hand; stop if the module path did not move with it.
 major=${tag%%.*}
-module=$(go list -m)
+# GOWORK=off: inside a go.work workspace, `go list -m` prints every module in it.
+module=$(GOWORK=off go list -m)
 if [[ "$major" != v[01] && "$module" != */"$major" ]]; then
   echo "Error: svu picked $tag, but the module path $module does not end in /$major" >&2
   echo "Commits marked breaking since the last tag:" >&2
@@ -41,5 +44,13 @@ fi
 
 echo "Releasing $tag..."
 git tag -a "$tag" -m "Release $tag"
-git push origin "$tag"
+# A tag left by a failed push makes svu pick the same version next run, which
+# `git tag -a` then refuses. Deleting it keeps this task the retry. A tag that did
+# reach origin returns with the next run's fetch, and that run stops with
+# "already exists" rather than releasing twice.
+if ! git push origin "$tag"; then
+  git tag -d "$tag" >/dev/null
+  echo "Error: pushing $tag failed; the local tag is deleted, so run 'mise run release' again" >&2
+  exit 1
+fi
 echo "Tag $tag pushed. GitHub Actions will build, sign and publish the release."
