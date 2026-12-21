@@ -9,7 +9,10 @@ set -euo pipefail
 
 # --porcelain, not git diff: diff compares tracked files only, so a new file
 # left out of a commit would pass and be missing from the tagged release.
-if [ -n "$(git status --porcelain)" ]; then
+# --untracked-files=normal overrides a status.showUntrackedFiles=no that would
+# hide it. An assignment, not a test, so set -e stops on a failing git status.
+dirty=$(git status --porcelain --untracked-files=normal)
+if [ -n "$dirty" ]; then
   echo "Error: working tree is not clean" >&2
   exit 1
 fi
@@ -51,6 +54,7 @@ git tag -a "$tag" -m "Release $tag"
 if ! git push origin "$tag"; then
   git tag -d "$tag" >/dev/null
   echo "Error: pushing $tag failed; the local tag is deleted, so run 'mise run release' again" >&2
+  echo "If that run stops with \"already exists\", the push did reach origin: check the Release workflow for $tag" >&2
   exit 1
 fi
 echo "Tag $tag pushed. GitHub Actions will build, sign and publish the release."
