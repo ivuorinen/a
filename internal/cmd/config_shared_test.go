@@ -118,9 +118,10 @@ func TestInitConfigPaths_Full(t *testing.T) {
 	assert.Equal(t, "keepme", reloaded.GitHubUser, "existing config must not be overwritten")
 }
 
-// With no XDG variable set, the config and cache take the platform's own default:
-// macOS's ~/Library locations, ~/.config and ~/.cache elsewhere. On macOS this
-// fails if InitConfigPaths swaps "Application Support" and "Caches".
+// With no XDG variable set and no ~/.config or ~/.cache, the config and cache take
+// the platform's own default: macOS's ~/Library locations, ~/.config and ~/.cache
+// elsewhere. On macOS this fails if InitConfigPaths swaps "Application Support"
+// and "Caches".
 func TestInitConfigPaths_Defaults(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -136,6 +137,116 @@ func TestInitConfigPaths_Defaults(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, filepath.Join(home, configBase, "a", "config.yaml"), paths.ConfigFile)
 	assert.Equal(t, filepath.Join(home, cacheBase, "a"), paths.CacheDir)
+}
+
+// legacyConfig writes the file releases up to v1.1.0 used on macOS whatever
+// XDG_CONFIG_HOME said, under a fresh HOME, and returns its path.
+func legacyConfig(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	legacy := filepath.Join(home, ".config", "a", "config.yaml")
+	require.NoError(t, os.MkdirAll(filepath.Dir(legacy), 0o700))
+	require.NoError(t, os.WriteFile(legacy, []byte("github_user: legacy\n"), 0o600))
+	return legacy
+}
+
+// Defaults bootstrapped over a missing new file would drop the old file's
+// default_recipients and log_file_path, so on macOS the old file is moved into
+// place. Elsewhere the variable was always honored, so there is nothing to move.
+func TestInitConfigPaths_LegacyConfig(t *testing.T) {
+	setup := func(t *testing.T) (legacy, cfgFile string) {
+		t.Helper()
+		legacy = legacyConfig(t)
+		cfgHome := filepath.Join(t.TempDir(), "cfg")
+		t.Setenv("XDG_CONFIG_HOME", cfgHome)
+		t.Setenv("XDG_CACHE_HOME", filepath.Join(t.TempDir(), "cache"))
+		t.Setenv("XDG_STATE_HOME", filepath.Join(t.TempDir(), "state"))
+		return legacy, filepath.Join(cfgHome, "a", "config.yaml")
+	}
+
+	t.Run("moved into place on macOS, left alone elsewhere", func(t *testing.T) {
+		legacy, _ := setup(t)
+		paths, err := InitConfigPaths()
+		require.NoError(t, err)
+		cfg, err := LoadConfig(paths.ConfigFile)
+		require.NoError(t, err)
+		if runtime.GOOS == "darwin" {
+			assert.Equal(t, "legacy", cfg.GitHubUser, "the old settings must survive")
+			assert.NoFileExists(t, legacy)
+		} else {
+			assert.Empty(t, cfg.GitHubUser)
+			assert.FileExists(t, legacy)
+		}
+	})
+
+	t.Run("an existing config stays authoritative", func(t *testing.T) {
+		legacy, cfgFile := setup(t)
+		require.NoError(t, os.MkdirAll(filepath.Dir(cfgFile), 0o700))
+		require.NoError(t, os.WriteFile(cfgFile, []byte("github_user: current\n"), 0o600))
+		paths, err := InitConfigPaths()
+		require.NoError(t, err)
+		cfg, err := LoadConfig(paths.ConfigFile)
+		require.NoError(t, err)
+		assert.Equal(t, "current", cfg.GitHubUser)
+		assert.FileExists(t, legacy)
+	})
+}
+
+// bootstrapConfig's darwin branch, reachable from any platform through goos.
+func TestBootstrapConfig(t *testing.T) {
+	newPath := func(t *testing.T) string {
+		t.Helper()
+		return filepath.Join(t.TempDir(), "config.yaml")
+	}
+	content := func(t *testing.T, path string) string {
+		t.Helper()
+		data, err := os.ReadFile(path) // #nosec G304 -- test temp path
+		require.NoError(t, err)
+		return string(data)
+	}
+	const defaults = "cache_ttl_minutes: 120"
+
+	t.Run("darwin moves the old file to the new path", func(t *testing.T) {
+		legacy, cfgFile := legacyConfig(t), newPath(t)
+		require.NoError(t, bootstrapConfig("darwin", cfgFile))
+		assert.Equal(t, "github_user: legacy\n", content(t, cfgFile))
+		assert.NoFileExists(t, legacy)
+	})
+
+	t.Run("darwin without an old file writes defaults", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		cfgFile := newPath(t)
+		require.NoError(t, bootstrapConfig("darwin", cfgFile))
+		assert.Contains(t, content(t, cfgFile), defaults)
+	})
+
+	// XDG_CONFIG_HOME can be set while HOME is not; there is no old path to read.
+	t.Run("darwin without a home writes defaults", func(t *testing.T) {
+		t.Setenv("HOME", "")
+		cfgFile := newPath(t)
+		require.NoError(t, bootstrapConfig("darwin", cfgFile))
+		assert.Contains(t, content(t, cfgFile), defaults)
+	})
+
+	// A directory at the new path makes the rename fail. Defaults written in its
+	// place would hide the old settings, so the error names both paths.
+	t.Run("darwin reports a failed move with both paths", func(t *testing.T) {
+		legacy, cfgFile := legacyConfig(t), newPath(t)
+		require.NoError(t, os.MkdirAll(filepath.Join(cfgFile, "occupied"), 0o700))
+		err := bootstrapConfig("darwin", cfgFile)
+		require.Error(t, err)
+		assert.ErrorContains(t, err, legacy)
+		assert.ErrorContains(t, err, cfgFile)
+		assert.FileExists(t, legacy)
+	})
+
+	t.Run("other platforms write defaults and leave the old file", func(t *testing.T) {
+		legacy, cfgFile := legacyConfig(t), newPath(t)
+		require.NoError(t, bootstrapConfig("linux", cfgFile))
+		assert.Contains(t, content(t, cfgFile), defaults)
+		assert.FileExists(t, legacy)
+	})
 }
 
 func TestScanSSHPrivateKeys(t *testing.T) {

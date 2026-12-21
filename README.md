@@ -112,12 +112,13 @@ a d message.txt.age
 ## Configuration
 
 Stored at `$XDG_CONFIG_HOME/a/config.yaml`, and created with defaults on first
-run. Without `$XDG_CONFIG_HOME` it is `~/.config/a/config.yaml` on Linux and
-BSD, and `~/Library/Application Support/a/config.yaml` on macOS. Releases up to
-v1.1.0 used `~/.config/a/config.yaml` on macOS whether or not the variable was
-set. The file must not be group- or other-accessible: any bit set in the group
-or other triplet — not just the read bits — makes `a` refuse to run and print
-the `chmod` to apply.
+run. Without `$XDG_CONFIG_HOME` it is `~/.config/a/config.yaml`, or on a Mac
+with no `~/.config` directory, `~/Library/Application Support/a/config.yaml`.
+Releases up to v1.1.0 used `~/.config/a/config.yaml` on macOS even with the
+variable set; the first run with it pointing elsewhere moves that file there.
+The file must not be group- or other-accessible: any bit set in the group or
+other triplet — not just the read bits — makes `a` refuse to run and print the
+`chmod` to apply.
 
 | Key | Description |
 | --- | --- |
@@ -132,9 +133,9 @@ is created with mode `0600`, and is rolled to `cli.log.1` past 5 MiB. Point
 `log_file_path` at `/dev/null` to keep no record.
 
 Fetched GitHub keys are cached (mode `0600`) at `$XDG_CACHE_HOME/a/<user>.keys`
-(without the variable, `~/.cache/a/` on Linux and BSD, `~/Library/Caches/a/` on
-macOS) for `cache_ttl_minutes`, avoiding a network request on every encryption.
-Delete the file to force a refresh before the TTL expires.
+(without the variable, `~/.cache/a/`, or on a Mac with no `~/.cache` directory,
+`~/Library/Caches/a/`) for `cache_ttl_minutes`, avoiding a network request on
+every encryption. Delete the file to force a refresh before the TTL expires.
 
 ## Post-quantum keys
 

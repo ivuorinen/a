@@ -206,28 +206,56 @@ func TestTryDecrypt_TempFileCloseError(t *testing.T) {
 // userDir
 // ---------------------------------------------------------------------------
 
-// os.UserConfigDir and os.UserCacheDir ignore the XDG variables on darwin, so a
-// config or cache relocated with them was silently not used there.
-// Parameterizing on goos is what makes the darwin branch checkable from a linux
-// runner.
+// os.UserConfigDir and os.UserCacheDir ignore the XDG variables on darwin, and
+// answer ~/Library there. a follows XDG first on darwin too, with ~/Library as
+// the last resort. Parameterizing on goos is what makes the darwin branch
+// checkable from a linux runner.
 func TestUserDir(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
 	// std stands in for os.UserConfigDir/os.UserCacheDir with a value no darwin
 	// branch can produce, so a result equal to it means std was what answered.
 	std := func() (string, error) { return "/from/std", nil }
+	// Each subtest gets its own home, so a ~/.config made by one cannot decide
+	// another's answer.
+	newHome := func(t *testing.T) string {
+		t.Helper()
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		return home
+	}
 
+	// ~/.config exists too, so returning it instead would fail here.
 	t.Run("darwin prefers the XDG variable", func(t *testing.T) {
+		require.NoError(t, os.Mkdir(filepath.Join(newHome(t), ".config"), 0o700))
 		xdg := t.TempDir()
 		t.Setenv("XDG_CONFIG_HOME", xdg)
-		got, err := userDir("darwin", "XDG_CONFIG_HOME", "Application Support", std)
+		got, err := userDir("darwin", "XDG_CONFIG_HOME", ".config", "Application Support", std)
 		require.NoError(t, err)
 		assert.Equal(t, xdg, got)
 	})
 
-	t.Run("darwin defaults to its ~/Library location", func(t *testing.T) {
+	t.Run("darwin uses an existing ~/.config without the variable", func(t *testing.T) {
+		home := newHome(t)
+		require.NoError(t, os.Mkdir(filepath.Join(home, ".config"), 0o700))
+		t.Setenv("XDG_CONFIG_HOME", "")
+		got, err := userDir("darwin", "XDG_CONFIG_HOME", ".config", "Application Support", std)
+		require.NoError(t, err)
+		assert.Equal(t, filepath.Join(home, ".config"), got)
+	})
+
+	t.Run("darwin falls back to ~/Library without the XDG directory", func(t *testing.T) {
+		home := newHome(t)
 		t.Setenv("XDG_CACHE_HOME", "")
-		got, err := userDir("darwin", "XDG_CACHE_HOME", "Caches", std)
+		got, err := userDir("darwin", "XDG_CACHE_HOME", ".cache", "Caches", std)
+		require.NoError(t, err)
+		assert.Equal(t, filepath.Join(home, "Library", "Caches"), got)
+	})
+
+	// A regular file named .cache cannot hold a/, so it does not count.
+	t.Run("darwin ignores a file in place of the XDG directory", func(t *testing.T) {
+		home := newHome(t)
+		require.NoError(t, os.WriteFile(filepath.Join(home, ".cache"), nil, 0o600))
+		t.Setenv("XDG_CACHE_HOME", "")
+		got, err := userDir("darwin", "XDG_CACHE_HOME", ".cache", "Caches", std)
 		require.NoError(t, err)
 		assert.Equal(t, filepath.Join(home, "Library", "Caches"), got)
 	})
@@ -235,8 +263,9 @@ func TestUserDir(t *testing.T) {
 	// The rule os.UserConfigDir applies elsewhere: a relative path would resolve
 	// against whatever directory a command runs from.
 	t.Run("darwin rejects a relative XDG path", func(t *testing.T) {
+		newHome(t)
 		t.Setenv("XDG_CONFIG_HOME", filepath.Join("relative", "cfg"))
-		_, err := userDir("darwin", "XDG_CONFIG_HOME", "Application Support", std)
+		_, err := userDir("darwin", "XDG_CONFIG_HOME", ".config", "Application Support", std)
 		assert.ErrorContains(t, err, "$XDG_CONFIG_HOME is relative")
 	})
 
@@ -244,7 +273,7 @@ func TestUserDir(t *testing.T) {
 	t.Run("darwin surfaces an unresolvable home", func(t *testing.T) {
 		t.Setenv("HOME", "")
 		t.Setenv("XDG_CACHE_HOME", "")
-		_, err := userDir("darwin", "XDG_CACHE_HOME", "Caches", std)
+		_, err := userDir("darwin", "XDG_CACHE_HOME", ".cache", "Caches", std)
 		require.Error(t, err)
 		assert.ErrorContains(t, err, "$XDG_CACHE_HOME", "the error must name the variable to set")
 		assert.ErrorContains(t, err, "$HOME")
@@ -252,8 +281,9 @@ func TestUserDir(t *testing.T) {
 
 	// XDG_CONFIG_HOME is set, so a darwin branch taken here would return it.
 	t.Run("other platforms defer to the standard library", func(t *testing.T) {
+		newHome(t)
 		t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-		got, err := userDir("linux", "XDG_CONFIG_HOME", "Application Support", std)
+		got, err := userDir("linux", "XDG_CONFIG_HOME", ".config", "Application Support", std)
 		require.NoError(t, err)
 		assert.Equal(t, "/from/std", got)
 	})

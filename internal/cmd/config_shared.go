@@ -119,18 +119,18 @@ func writeBytes(data []byte) func(io.Writer) error {
 // XDG_CONFIG_HOME, or the cache directory from XDG_CACHE_HOME.
 //
 // Outside darwin, std (os.UserConfigDir or os.UserCacheDir) already reads env
-// first, so it answers. On darwin std ignores the XDG variables, which left a
-// config or cache relocated with them unused there, so env is read here first
-// and macOS's own ~/Library/<darwinDir> is the default. A relative env is
-// refused, as std refuses it, because it would resolve against whatever
-// directory a command runs from; an unresolvable home is an error rather than
-// the relative "Library/<darwinDir>". The messages are std's, so both platforms
-// name the same variables.
+// first, then ~/<xdgDir>, so it answers. On darwin std ignores the XDG variables
+// and answers ~/Library/<darwinDir>, so the XDG order is kept here instead: env,
+// then ~/<xdgDir> when it is a directory, and ~/Library/<darwinDir> only when
+// neither is there. A relative env is refused, as std refuses it, because it
+// would resolve against whatever directory a command runs from; an unresolvable
+// home is an error rather than the relative "Library/<darwinDir>". The messages
+// are std's, so both platforms name the same variables.
 //
 // Parameterized on goos rather than reading runtime.GOOS directly so the darwin
 // branch is reachable from a test on any platform; the callers pass
 // runtime.GOOS.
-func userDir(goos, env, darwinDir string, std func() (string, error)) (string, error) {
+func userDir(goos, env, xdgDir, darwinDir string, std func() (string, error)) (string, error) {
 	if goos != "darwin" {
 		return std()
 	}
@@ -144,7 +144,35 @@ func userDir(goos, env, darwinDir string, std func() (string, error)) (string, e
 	if err != nil {
 		return "", fmt.Errorf("neither $%s nor $HOME are defined", env)
 	}
+	if info, err := os.Stat(filepath.Join(home, xdgDir)); err == nil && info.IsDir() {
+		return filepath.Join(home, xdgDir), nil
+	}
 	return filepath.Join(home, "Library", darwinDir), nil
+}
+
+// bootstrapConfig writes the first config at cfgFile, which InitConfigPaths
+// found missing. On darwin, releases up to v1.1.0 kept the config at
+// ~/.config/a/config.yaml whatever XDG_CONFIG_HOME said. That file, when there,
+// is moved to cfgFile, because defaults written instead would drop its
+// default_recipients and log_file_path. Without XDG_CONFIG_HOME, a ~/.config
+// that exists makes cfgFile that very path, so it is never there to move.
+//
+// A failed move is an error, whose rename error names both paths, rather than a
+// quiet fall back to defaults: moving the file by hand fixes it, as when
+// XDG_CONFIG_HOME is on another volume. Outside darwin the variable was always
+// honored, so only defaults are written. Parameterized on goos like userDir.
+func bootstrapConfig(goos, cfgFile string) error {
+	home, err := os.UserHomeDir()
+	if goos == "darwin" && err == nil {
+		err = os.Rename(filepath.Join(home, ".config", "a", "config.yaml"), cfgFile)
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("moving the config an earlier release used: %w", err)
+		}
+	}
+	return SaveConfig(cfgFile, &Config{CacheTTLMinutes: defaultCacheTTLMinutes})
 }
 
 // Config represents the application's YAML configuration.
@@ -168,7 +196,7 @@ type ConfigPaths struct {
 
 // InitConfigPaths initializes configuration and cache directories and returns their paths.
 func InitConfigPaths() (ConfigPaths, error) {
-	configDir, err := userDir(runtime.GOOS, "XDG_CONFIG_HOME", "Application Support", os.UserConfigDir)
+	configDir, err := userDir(runtime.GOOS, "XDG_CONFIG_HOME", ".config", "Application Support", os.UserConfigDir)
 	if err != nil {
 		return ConfigPaths{}, err
 	}
@@ -179,15 +207,15 @@ func InitConfigPaths() (ConfigPaths, error) {
 		return ConfigPaths{}, err
 	}
 
-	// Materialize a default config on first run so the `config` command (and any
-	// other command whose PreRun loads config) can bootstrap without a manual step.
+	// Materialize a config on first run so the `config` command (and any other
+	// command whose PreRun loads config) can bootstrap without a manual step.
 	if _, err := os.Stat(cfgFile); errors.Is(err, os.ErrNotExist) {
-		if err := SaveConfig(cfgFile, &Config{CacheTTLMinutes: defaultCacheTTLMinutes}); err != nil {
+		if err := bootstrapConfig(runtime.GOOS, cfgFile); err != nil {
 			return ConfigPaths{}, err
 		}
 	}
 
-	cacheBase, err := userDir(runtime.GOOS, "XDG_CACHE_HOME", "Caches", os.UserCacheDir)
+	cacheBase, err := userDir(runtime.GOOS, "XDG_CACHE_HOME", ".cache", "Caches", os.UserCacheDir)
 	if err != nil {
 		return ConfigPaths{}, err
 	}
