@@ -116,9 +116,11 @@ run. Without `$XDG_CONFIG_HOME` it is `~/.config/a/config.yaml`, or on a Mac
 with no `~/.config` directory, `~/Library/Application Support/a/config.yaml`.
 Releases up to v1.1.0 used `~/.config/a/config.yaml` on macOS even with the
 variable set; the first run with it pointing elsewhere moves that file there.
-The file must not be group- or other-accessible: any bit set in the group or
-other triplet — not just the read bits — makes `a` refuse to run and print the
-`chmod` to apply.
+A config in `~/Library/Application Support/a/` moves the same way once a
+`~/.config` directory exists. A symlink is moved as a copy of the file it
+points to, which stays where it is. The file must not be group- or
+other-accessible: any bit set in the group or other triplet — not just the
+read bits — makes `a` refuse to run and print the `chmod` to apply.
 
 | Key | Description |
 | --- | --- |

@@ -91,6 +91,18 @@ func TestSaveConfig_MarshalError(t *testing.T) {
 	assert.Empty(t, entries, "a marshal failure must happen before any temp file exists")
 }
 
+func TestBootstrapConfig_MarshalError(t *testing.T) {
+	withFailingMarshal(t)
+
+	dir := t.TempDir()
+	err := bootstrapConfig("linux", filepath.Join(dir, "config.yaml"))
+	assert.ErrorContains(t, err, "simulated marshal failure")
+
+	entries, readErr := os.ReadDir(dir)
+	require.NoError(t, readErr)
+	assert.Empty(t, entries, "a marshal failure must happen before any temp file exists")
+}
+
 func TestFormatConfig_MarshalError(t *testing.T) {
 	withFailingMarshal(t)
 

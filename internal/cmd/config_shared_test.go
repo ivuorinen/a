@@ -214,8 +214,66 @@ func TestBootstrapConfig(t *testing.T) {
 		assert.NoFileExists(t, legacy)
 	})
 
+	// userDir picks ~/Library only while ~/.config does not exist, so any program
+	// creating ~/.config moves cfgFile there. The Library config moves with it.
+	t.Run("darwin moves a Library config once ~/.config exists", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		library := filepath.Join(home, "Library", "Application Support", "a", "config.yaml")
+		require.NoError(t, os.MkdirAll(filepath.Dir(library), 0o700))
+		require.NoError(t, os.WriteFile(library, []byte("github_user: library\n"), 0o600))
+		cfgFile := filepath.Join(home, ".config", "a", "config.yaml")
+		require.NoError(t, os.MkdirAll(filepath.Dir(cfgFile), 0o700))
+		require.NoError(t, bootstrapConfig("darwin", cfgFile))
+		assert.Equal(t, "github_user: library\n", content(t, cfgFile))
+		assert.NoFileExists(t, library)
+	})
+
+	// Both can exist only when XDG_CONFIG_HOME points elsewhere. ~/.config is
+	// the XDG location, so its file wins and the Library one is left alone.
+	t.Run("darwin prefers the ~/.config file over a Library one", func(t *testing.T) {
+		legacy, cfgFile := legacyConfig(t), newPath(t)
+		home := filepath.Dir(filepath.Dir(filepath.Dir(legacy))) // HOME/.config/a/config.yaml
+		library := filepath.Join(home, "Library", "Application Support", "a", "config.yaml")
+		require.NoError(t, os.MkdirAll(filepath.Dir(library), 0o700))
+		require.NoError(t, os.WriteFile(library, []byte("github_user: library\n"), 0o600))
+		require.NoError(t, bootstrapConfig("darwin", cfgFile))
+		assert.Equal(t, "github_user: legacy\n", content(t, cfgFile))
+		assert.NoFileExists(t, legacy)
+		assert.FileExists(t, library)
+	})
+
+	// A rename would carry the link's relative target text to a directory it no
+	// longer resolves from, leaving a dangling link that the next run replaces
+	// with defaults. The content is copied instead, and the target is left alone.
+	t.Run("darwin copies what a relative symlink points to", func(t *testing.T) {
+		legacy, cfgFile := legacyConfig(t), newPath(t)
+		target := filepath.Join(filepath.Dir(legacy), "settings.yaml")
+		require.NoError(t, os.Rename(legacy, target))
+		require.NoError(t, os.Symlink("settings.yaml", legacy))
+		require.NoError(t, bootstrapConfig("darwin", cfgFile))
+		assert.Equal(t, "github_user: legacy\n", content(t, cfgFile))
+		info, err := os.Lstat(cfgFile)
+		require.NoError(t, err)
+		assert.True(t, info.Mode().IsRegular(), "the new config must be a file, not the moved link")
+		assert.NoFileExists(t, legacy)
+		assert.FileExists(t, target)
+	})
+
 	t.Run("darwin without an old file writes defaults", func(t *testing.T) {
 		t.Setenv("HOME", t.TempDir())
+		cfgFile := newPath(t)
+		require.NoError(t, bootstrapConfig("darwin", cfgFile))
+		assert.Contains(t, content(t, cfgFile), defaults)
+	})
+
+	// A file named ~/.config is why userDir picked ~/Library, and reading through
+	// it fails with ENOTDIR rather than ENOENT. It holds no config either way, so
+	// it must not stop the first run.
+	t.Run("darwin with a file at ~/.config writes defaults", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		require.NoError(t, os.WriteFile(filepath.Join(home, ".config"), nil, 0o600))
 		cfgFile := newPath(t)
 		require.NoError(t, bootstrapConfig("darwin", cfgFile))
 		assert.Contains(t, content(t, cfgFile), defaults)
@@ -229,16 +287,63 @@ func TestBootstrapConfig(t *testing.T) {
 		assert.Contains(t, content(t, cfgFile), defaults)
 	})
 
-	// A directory at the new path makes the rename fail. Defaults written in its
-	// place would hide the old settings, so the error names both paths.
-	t.Run("darwin reports a failed move with both paths", func(t *testing.T) {
-		legacy, cfgFile := legacyConfig(t), newPath(t)
-		require.NoError(t, os.MkdirAll(filepath.Join(cfgFile, "occupied"), 0o700))
+	// A missing directory for the new path makes the copy fail. Defaults written
+	// in its place would hide the old settings, so the error names both paths.
+	t.Run("darwin reports a failed copy with both paths", func(t *testing.T) {
+		legacy := legacyConfig(t)
+		cfgFile := filepath.Join(t.TempDir(), "missing", "config.yaml")
 		err := bootstrapConfig("darwin", cfgFile)
 		require.Error(t, err)
 		assert.ErrorContains(t, err, legacy)
 		assert.ErrorContains(t, err, cfgFile)
 		assert.FileExists(t, legacy)
+	})
+
+	// Only a missing old file means there is nothing to move; any other read
+	// failure stops rather than writing defaults over the settings it holds.
+	t.Run("darwin reports an old config it cannot read", func(t *testing.T) {
+		legacy, cfgFile := legacyConfig(t), newPath(t)
+		require.NoError(t, os.Remove(legacy))
+		require.NoError(t, os.Mkdir(legacy, 0o700))
+		err := bootstrapConfig("darwin", cfgFile)
+		require.Error(t, err)
+		assert.ErrorContains(t, err, legacy)
+		assert.NoFileExists(t, cfgFile)
+	})
+
+	// The copy is already in place, so the next run loads it; the error says
+	// where, so the stale old file can be deleted by hand.
+	t.Run("darwin reports an old config it cannot remove", func(t *testing.T) {
+		requireNonRoot(t)
+		legacy, cfgFile := legacyConfig(t), newPath(t)
+		dir := filepath.Dir(legacy)
+		// #nosec G302 -- a directory, so the execute bit is required; 0500 is the
+		// fault injection and 0700 is restored for t.TempDir's cleanup.
+		require.NoError(t, os.Chmod(dir, 0o500))
+		// #nosec G302 -- see above
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+		err := bootstrapConfig("darwin", cfgFile)
+		require.Error(t, err)
+		assert.ErrorContains(t, err, legacy)
+		assert.ErrorContains(t, err, cfgFile)
+		assert.Equal(t, "github_user: legacy\n", content(t, cfgFile))
+	})
+
+	// Two first runs can both find cfgFile missing. A config the other one
+	// published in the meantime, migrated or default, must survive this one.
+	t.Run("a config published meanwhile is kept", func(t *testing.T) {
+		for _, goos := range []string{"darwin", "linux"} {
+			t.Run(goos, func(t *testing.T) {
+				legacy, cfgFile := legacyConfig(t), newPath(t)
+				require.NoError(t, os.WriteFile(cfgFile, []byte("github_user: other\n"), 0o600))
+				require.NoError(t, bootstrapConfig(goos, cfgFile))
+				assert.Equal(t, "github_user: other\n", content(t, cfgFile))
+				assert.FileExists(t, legacy, "the old file stays until a copy of it is published")
+				leftovers, err := filepath.Glob(filepath.Join(filepath.Dir(cfgFile), ".config-*"))
+				require.NoError(t, err)
+				assert.Empty(t, leftovers, "the unpublished temp file must be removed")
+			})
+		}
 	})
 
 	t.Run("other platforms write defaults and leave the old file", func(t *testing.T) {
