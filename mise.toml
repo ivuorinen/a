@@ -45,9 +45,11 @@ jactionlint = "v2.7.2"
 goreleaser = "2.20.6"
 # Runs .pre-commit-config.yaml, both as the git hook and as `mise run lint`.
 prek = "0.6.1"
-# goreleaser shells out to these: syft for the `sboms` block, in release.yml and
-# in `mise run snapshot`, and cosign for `signs`, in release.yml only.
-cosign = "3.1.6"
+# goreleaser shells out to these during `mise run release` and in release.yml:
+# `signs.cmd: cosign` and the `sboms` block (syft). Without them a local release
+# run skips or fails those stages, so a snapshot build would not exercise what CI
+# does.
+cosign = "3.1.7"
 syft = "1.58.0"
 # Picks the next version from the commits since the last tag, for `mise run release`.
 svu = "3.4.4"
