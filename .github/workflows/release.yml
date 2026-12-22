@@ -1,6 +1,7 @@
 ---
 name: Release
 
+# `mise run release` pushes the next tag; this workflow builds, signs and publishes it.
 on:
   push:
     tags:
@@ -37,13 +38,13 @@ jobs:
           persist-credentials: false # GoReleaser authenticates via GITHUB_TOKEN, not the persisted git credential
 
       - name: Install the release toolchain from mise.toml
-        # The versions `mise run release` uses locally.
+        # The versions `mise run snapshot` uses locally.
         uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           version: 2026.12.12
           cache: false # release builds must not trust a cache poisonable from lower-privilege runs
 
       - name: Run GoReleaser
-        run: mise run release-publish
+        run: mise run publish
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

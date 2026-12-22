@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -14,7 +15,7 @@ import (
 )
 
 // Tests for the branches that only the production seams make reachable:
-// yamlMarshal, createTemp/tempFile, userConfigDir and the term wrappers. Each
+// yamlMarshal, createTemp/tempFile, userDir and the term wrappers. Each
 // guards a real failure — a full disk, an I/O error mid-write, a macOS path, a
 // terminal read — that cannot be provoked against a real file, filesystem or
 // tty inside `go test`.
@@ -89,6 +90,97 @@ func TestSaveConfig_MarshalError(t *testing.T) {
 	entries, readErr := os.ReadDir(dir)
 	require.NoError(t, readErr)
 	assert.Empty(t, entries, "a marshal failure must happen before any temp file exists")
+}
+
+func TestBootstrapConfig_MarshalError(t *testing.T) {
+	withFailingMarshal(t)
+
+	dir := t.TempDir()
+	err := bootstrapConfig("linux", filepath.Join(dir, "config.yaml"))
+	assert.ErrorContains(t, err, "simulated marshal failure")
+
+	entries, readErr := os.ReadDir(dir)
+	require.NoError(t, readErr)
+	assert.Empty(t, entries, "a marshal failure must happen before any temp file exists")
+}
+
+// ---------------------------------------------------------------------------
+// linkFile
+// ---------------------------------------------------------------------------
+
+// A filesystem without hard links rejects os.Link with an error other than
+// EEXIST (Linux vfat answers EPERM). A config directory on one must still get
+// its first config, or every run stops on the same error.
+func TestCreateAtomic_NoHardLinks(t *testing.T) {
+	orig := linkFile
+	linkFile = func(oldname, newname string) error {
+		return &os.LinkError{Op: "link", Old: oldname, New: newname, Err: syscall.EPERM}
+	}
+	t.Cleanup(func() { linkFile = orig })
+
+	dir := t.TempDir()
+	target := filepath.Join(dir, "config.yaml")
+	require.NoError(t, createAtomic(target, ".config-*.yaml", writeBytes([]byte("github_user: x\n"))))
+	data, err := os.ReadFile(target) // #nosec G304 -- test temp path
+	require.NoError(t, err)
+	assert.Equal(t, "github_user: x\n", string(data))
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	assert.Len(t, entries, 1, "only the published file; the temp file must be gone")
+}
+
+// ---------------------------------------------------------------------------
+// syncPath
+// ---------------------------------------------------------------------------
+
+// moveConfig syncs both the copy and the directory holding its entry, so both
+// must be syncable on the platforms the tests run on; a path that is gone is not.
+func TestSyncPath(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "config.yaml")
+	require.NoError(t, os.WriteFile(file, []byte("github_user: x\n"), 0o600))
+	require.NoError(t, syncPath(file))
+	require.NoError(t, syncPath(dir))
+	assert.ErrorIs(t, syncPath(filepath.Join(dir, "missing")), os.ErrNotExist)
+}
+
+// The old config is removed only once its copy is on the disk: a host crash
+// after the removal but before writeback would otherwise lose both. A sync
+// that fails therefore keeps the old file, and the published copy is loaded
+// by the next run.
+func TestBootstrapConfig_SyncError(t *testing.T) {
+	orig := syncPath
+	syncPath = func(string) error { return errors.New("simulated sync failure") }
+	t.Cleanup(func() { syncPath = orig })
+
+	legacy := legacyConfig(t)
+	cfgFile := filepath.Join(t.TempDir(), "config.yaml")
+	err := bootstrapConfig("darwin", cfgFile)
+	assert.ErrorContains(t, err, "simulated sync failure")
+	assert.ErrorContains(t, err, cfgFile)
+	assert.FileExists(t, legacy, "the old file must survive an unsynced copy")
+	assert.FileExists(t, cfgFile)
+}
+
+// The directory sync is what makes the copy's entry durable, and with the file
+// sync passing, only this case fails if it is dropped or its error ignored.
+func TestBootstrapConfig_DirSyncError(t *testing.T) {
+	cfgFile := filepath.Join(t.TempDir(), "config.yaml")
+	cfgDir := filepath.Dir(cfgFile)
+	orig := syncPath
+	syncPath = func(path string) error {
+		if path == cfgDir {
+			return errors.New("simulated directory sync failure")
+		}
+		return nil
+	}
+	t.Cleanup(func() { syncPath = orig })
+
+	legacy := legacyConfig(t)
+	err := bootstrapConfig("darwin", cfgFile)
+	assert.ErrorContains(t, err, "simulated directory sync failure")
+	assert.FileExists(t, legacy, "the old file must survive an unsynced directory entry")
+	assert.FileExists(t, cfgFile)
 }
 
 func TestFormatConfig_MarshalError(t *testing.T) {
@@ -203,34 +295,89 @@ func TestTryDecrypt_TempFileCloseError(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// userConfigDir
+// userDir
 // ---------------------------------------------------------------------------
 
-// The darwin branch deliberately ignores "~/Library/Application Support" in
-// favor of ~/.config. Parameterizing on goos is what makes it checkable from a
-// linux runner.
-func TestUserConfigDir(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
+// os.UserConfigDir and os.UserCacheDir ignore the XDG variables on darwin, and
+// answer ~/Library there. a follows XDG first on darwin too, with ~/Library as
+// the last resort. Parameterizing on goos is what makes the darwin branch
+// checkable from a linux runner.
+func TestUserDir(t *testing.T) {
+	// std stands in for os.UserConfigDir/os.UserCacheDir with a value no darwin
+	// branch can produce, so a result equal to it means std was what answered.
+	std := func() (string, error) { return "/from/std", nil }
+	// Each subtest gets its own home, so a ~/.config made by one cannot decide
+	// another's answer.
+	newHome := func(t *testing.T) string {
+		t.Helper()
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		return home
+	}
 
-	t.Run("darwin uses ~/.config", func(t *testing.T) {
-		got, err := userConfigDir("darwin")
+	// ~/.config exists too, so returning it instead would fail here.
+	t.Run("darwin prefers the XDG variable", func(t *testing.T) {
+		require.NoError(t, os.Mkdir(filepath.Join(newHome(t), ".config"), 0o700))
+		xdg := t.TempDir()
+		t.Setenv("XDG_CONFIG_HOME", xdg)
+		got, err := userDir("darwin", "XDG_CONFIG_HOME", ".config", "Application Support", std)
+		require.NoError(t, err)
+		assert.Equal(t, xdg, got)
+	})
+
+	t.Run("darwin uses an existing ~/.config without the variable", func(t *testing.T) {
+		home := newHome(t)
+		require.NoError(t, os.Mkdir(filepath.Join(home, ".config"), 0o700))
+		t.Setenv("XDG_CONFIG_HOME", "")
+		got, err := userDir("darwin", "XDG_CONFIG_HOME", ".config", "Application Support", std)
 		require.NoError(t, err)
 		assert.Equal(t, filepath.Join(home, ".config"), got)
 	})
 
-	t.Run("darwin surfaces an unresolvable home", func(t *testing.T) {
-		t.Setenv("HOME", "")
-		_, err := userConfigDir("darwin")
-		assert.ErrorContains(t, err, "resolving home directory for the config path")
+	t.Run("darwin falls back to ~/Library without the XDG directory", func(t *testing.T) {
+		home := newHome(t)
+		t.Setenv("XDG_CACHE_HOME", "")
+		got, err := userDir("darwin", "XDG_CACHE_HOME", ".cache", "Caches", std)
+		require.NoError(t, err)
+		assert.Equal(t, filepath.Join(home, "Library", "Caches"), got)
 	})
 
-	t.Run("other platforms defer to os.UserConfigDir", func(t *testing.T) {
-		xdg := t.TempDir()
-		t.Setenv("XDG_CONFIG_HOME", xdg)
-		got, err := userConfigDir("linux")
+	// A regular file named .cache cannot hold a/, so it does not count.
+	t.Run("darwin ignores a file in place of the XDG directory", func(t *testing.T) {
+		home := newHome(t)
+		require.NoError(t, os.WriteFile(filepath.Join(home, ".cache"), nil, 0o600))
+		t.Setenv("XDG_CACHE_HOME", "")
+		got, err := userDir("darwin", "XDG_CACHE_HOME", ".cache", "Caches", std)
 		require.NoError(t, err)
-		assert.Equal(t, xdg, got)
+		assert.Equal(t, filepath.Join(home, "Library", "Caches"), got)
+	})
+
+	// The rule os.UserConfigDir applies elsewhere: a relative path would resolve
+	// against whatever directory a command runs from.
+	t.Run("darwin rejects a relative XDG path", func(t *testing.T) {
+		newHome(t)
+		t.Setenv("XDG_CONFIG_HOME", filepath.Join("relative", "cfg"))
+		_, err := userDir("darwin", "XDG_CONFIG_HOME", ".config", "Application Support", std)
+		assert.ErrorContains(t, err, "$XDG_CONFIG_HOME is relative")
+	})
+
+	// With HOME empty, filepath.Join would yield the relative "Library/Caches".
+	t.Run("darwin surfaces an unresolvable home", func(t *testing.T) {
+		t.Setenv("HOME", "")
+		t.Setenv("XDG_CACHE_HOME", "")
+		_, err := userDir("darwin", "XDG_CACHE_HOME", ".cache", "Caches", std)
+		require.Error(t, err)
+		assert.ErrorContains(t, err, "$XDG_CACHE_HOME", "the error must name the variable to set")
+		assert.ErrorContains(t, err, "$HOME")
+	})
+
+	// XDG_CONFIG_HOME is set, so a darwin branch taken here would return it.
+	t.Run("other platforms defer to the standard library", func(t *testing.T) {
+		newHome(t)
+		t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+		got, err := userDir("linux", "XDG_CONFIG_HOME", ".config", "Application Support", std)
+		require.NoError(t, err)
+		assert.Equal(t, "/from/std", got)
 	})
 }
 

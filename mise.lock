@@ -401,6 +401,52 @@ checksum_source = "mise-versions"
 url = "https://github.com/mvdan/sh/releases/download/v3.15.0/shfmt_v3.15.0_windows_amd64.exe"
 url_api = "https://api.github.com/repos/mvdan/sh/releases/assets/817761857"
 
+[[tools.svu]]
+version = "3.4.4"
+backend = "aqua:caarlos0/svu"
+
+[tools.svu."platforms.linux-arm64"]
+checksum = "sha256:06e35970f1f728472a573a01a2a48e1dbde476121d922d717b00d672dc102f69"
+url = "https://github.com/caarlos0/svu/releases/download/v3.4.4/svu_3.4.4_linux_arm64.tar.gz"
+url_api = "https://api.github.com/repos/caarlos0/svu/releases/assets/704286325"
+provenance = "github-attestations"
+
+[tools.svu."platforms.linux-arm64-musl"]
+checksum = "sha256:06e35970f1f728472a573a01a2a48e1dbde476121d922d717b00d672dc102f69"
+url = "https://github.com/caarlos0/svu/releases/download/v3.4.4/svu_3.4.4_linux_arm64.tar.gz"
+url_api = "https://api.github.com/repos/caarlos0/svu/releases/assets/704286325"
+provenance = "github-attestations"
+
+[tools.svu."platforms.linux-x64"]
+checksum = "sha256:f113776c1c4c2a2a3c6e27991efaa8071aafc1ec5644fa77ff809ec69aacd5da"
+url = "https://github.com/caarlos0/svu/releases/download/v3.4.4/svu_3.4.4_linux_amd64.tar.gz"
+url_api = "https://api.github.com/repos/caarlos0/svu/releases/assets/704286365"
+provenance = "github-attestations"
+
+[tools.svu."platforms.linux-x64-musl"]
+checksum = "sha256:f113776c1c4c2a2a3c6e27991efaa8071aafc1ec5644fa77ff809ec69aacd5da"
+url = "https://github.com/caarlos0/svu/releases/download/v3.4.4/svu_3.4.4_linux_amd64.tar.gz"
+url_api = "https://api.github.com/repos/caarlos0/svu/releases/assets/704286365"
+provenance = "github-attestations"
+
+[tools.svu."platforms.macos-arm64"]
+checksum = "sha256:d29079db5bf50f25b805ca8511457d9ea067a3efb7ccbf155d24e512d3dcd2be"
+url = "https://github.com/caarlos0/svu/releases/download/v3.4.4/svu_3.4.4_darwin_all.tar.gz"
+url_api = "https://api.github.com/repos/caarlos0/svu/releases/assets/704286326"
+provenance = "github-attestations"
+
+[tools.svu."platforms.macos-x64"]
+checksum = "sha256:d29079db5bf50f25b805ca8511457d9ea067a3efb7ccbf155d24e512d3dcd2be"
+url = "https://github.com/caarlos0/svu/releases/download/v3.4.4/svu_3.4.4_darwin_all.tar.gz"
+url_api = "https://api.github.com/repos/caarlos0/svu/releases/assets/704286326"
+provenance = "github-attestations"
+
+[tools.svu."platforms.windows-x64"]
+checksum = "sha256:4fdb3dbed32d7d1b77c27efbe577265e14e7cec0042727260a0a79240b034a64"
+url = "https://github.com/caarlos0/svu/releases/download/v3.4.4/svu_3.4.4_windows_amd64.zip"
+url_api = "https://api.github.com/repos/caarlos0/svu/releases/assets/704286327"
+provenance = "github-attestations"
+
 [[tools.syft]]
 version = "1.58.0"
 backend = "aqua:anchore/syft"

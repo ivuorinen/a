@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"time"
 
 	// The YAML organization's maintained fork of gopkg.in/yaml.v3, which is
@@ -35,16 +36,16 @@ const maxCacheTTLMinutes = int(math.MaxInt64 / int64(time.Minute))
 // yamlMarshal wraps yaml.Marshal so its failure is reachable from a test.
 //
 // yaml.Marshal cannot actually fail for Config: every field is a string,
-// []string or int, and none of those can error. The error branches in SaveConfig
-// and formatConfig are therefore dead as written — they exist because ignoring
-// the return of a function that returns an error is worse, not because the
-// failure can happen. This seam is what lets those branches be exercised instead
-// of merely asserted to be unreachable.
+// []string or int, and none of those can error. The error branches in
+// SaveConfig, bootstrapConfig and formatConfig are therefore dead as written —
+// they exist because ignoring the return of a function that returns an error is
+// worse, not because the failure can happen. This seam is what lets those
+// branches be exercised instead of merely asserted to be unreachable.
 var yamlMarshal = yaml.Marshal
 
-// tempFile is the subset of *os.File that writeAtomic uses.
+// tempFile is the subset of *os.File that writeThrough uses.
 //
-// writeAtomic guards the Write and Close of its temp file. Those guards exist
+// writeThrough guards the Write and Close of its temp file. Those guards exist
 // for a full disk or an I/O error mid-write, neither of which can be provoked
 // against a real file in a temp directory — so without this interface those
 // branches cannot be tested at all.
@@ -82,8 +83,58 @@ var createTemp = func(dir, pattern string) (tempFile, error) {
 //
 // The rename is not fsynced, so the guarantee stops at process death: a host
 // crash inside the writeback window can still leave a zero-length target. Add
-// tmp.Sync() before the Close below if that ever needs to hold.
-func writeAtomic(target, pattern string, fill func(io.Writer) error) (err error) {
+// tmp.Sync() before the Close in writeThrough if that ever needs to hold.
+func writeAtomic(target, pattern string, fill func(io.Writer) error) error {
+	return writeThrough(target, pattern, fill, os.Rename)
+}
+
+// linkFile wraps os.Link so a test can stand in for a filesystem that rejects
+// hard links, which no temp directory on a supported platform does.
+var linkFile = os.Link
+
+// syncPath flushes a file's data, or a directory's entries, to the disk. It is
+// a package variable because a failing fsync cannot be provoked on a real file;
+// see moveConfig for why its result matters.
+var syncPath = func(path string) error {
+	// #nosec G304 -- a path this package just wrote, not user input
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	return errors.Join(f.Sync(), f.Close())
+}
+
+// createAtomic is writeAtomic for a file that must not be replaced once it
+// exists. os.Rename replaces target unconditionally, so of two processes
+// creating the same file the last one wins; os.Link fails while target exists,
+// so the first one's file stays and the other gets an error matching
+// os.ErrExist. The temp file is removed either way.
+//
+// A filesystem without hard links fails the link with another error, and then
+// the temp file is renamed into place instead: refusing would stop every run
+// on such a config directory, since none would ever write the file. There the
+// guarantee falls back to writeAtomic's, the last of two concurrent creators
+// wins, the Stat-to-rename race ensureWritableOutput also accepts. A rename
+// that fails for the reason the link did, such as a read-only directory,
+// returns its own error.
+func createAtomic(target, pattern string, fill func(io.Writer) error) error {
+	return writeThrough(target, pattern, fill, func(tmp, target string) error {
+		defer func() { _ = os.Remove(tmp) }()
+		err := linkFile(tmp, target)
+		if err != nil && !errors.Is(err, os.ErrExist) {
+			return os.Rename(tmp, target)
+		}
+		return err
+	})
+}
+
+// writeThrough is writeAtomic and createAtomic's shared sequence: fill a 0600
+// temp file in target's directory, close it, then publish it at target.
+func writeThrough(
+	target, pattern string,
+	fill func(io.Writer) error,
+	publish func(tmp, target string) error,
+) (err error) {
 	tmp, err := createTemp(filepath.Dir(target), pattern)
 	if err != nil {
 		return fmt.Errorf("creating temp output: %w", err)
@@ -101,7 +152,7 @@ func writeAtomic(target, pattern string, fill func(io.Writer) error) (err error)
 	if err = tmp.Close(); err != nil {
 		return fmt.Errorf("closing temp output: %w", err)
 	}
-	if err = os.Rename(tmpName, target); err != nil {
+	if err = publish(tmpName, target); err != nil {
 		return fmt.Errorf("finalizing output: %w", err)
 	}
 	return nil
@@ -115,21 +166,130 @@ func writeBytes(data []byte) func(io.Writer) error {
 	}
 }
 
-// userConfigDir resolves the base configuration directory for goos.
+// userDir resolves a per-user base directory: the config directory from
+// XDG_CONFIG_HOME, or the cache directory from XDG_CACHE_HOME.
+//
+// Outside darwin, std (os.UserConfigDir or os.UserCacheDir) already reads env
+// first, then ~/<xdgDir>, so it answers. On darwin std ignores the XDG variables
+// and answers ~/Library/<darwinDir>, so the XDG order is kept here instead: env,
+// then ~/<xdgDir> when it is a directory, and ~/Library/<darwinDir> only when
+// neither is there. A relative env is refused, as std refuses it, because it
+// would resolve against whatever directory a command runs from; an unresolvable
+// home is an error rather than the relative "Library/<darwinDir>". The messages
+// are std's, so both platforms name the same variables.
 //
 // Parameterized on goos rather than reading runtime.GOOS directly so the darwin
-// branch is reachable from a test on any platform; the sole caller passes
+// branch is reachable from a test on any platform; the callers pass
 // runtime.GOOS.
-func userConfigDir(goos string) (string, error) {
-	// Personal preference, I don't like the "$HOME/Library/Application Support/" path
-	if goos == "darwin" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", fmt.Errorf("resolving home directory for the config path: %w", err)
-		}
-		return filepath.Join(home, ".config"), nil
+func userDir(goos, env, xdgDir, darwinDir string, std func() (string, error)) (string, error) {
+	if goos != "darwin" {
+		return std()
 	}
-	return os.UserConfigDir()
+	if dir := os.Getenv(env); dir != "" {
+		if !filepath.IsAbs(dir) {
+			return "", fmt.Errorf("path in $%s is relative", env)
+		}
+		return dir, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("neither $%s nor $HOME are defined", env)
+	}
+	if info, err := os.Stat(filepath.Join(home, xdgDir)); err == nil && info.IsDir() {
+		return filepath.Join(home, xdgDir), nil
+	}
+	return filepath.Join(home, "Library", darwinDir), nil
+}
+
+// bootstrapConfig writes the first config at cfgFile, which InitConfigPaths
+// found missing. On darwin a config can already exist where an earlier run put
+// it, and defaults written instead would drop its default_recipients and
+// log_file_path, so the first one found is moved to cfgFile, in XDG order:
+//
+//   - ~/.config/a/config.yaml, which releases up to v1.1.0 used whatever
+//     XDG_CONFIG_HOME said;
+//   - ~/Library/Application Support/a/config.yaml, which userDir picks only
+//     while ~/.config does not exist, so any program creating ~/.config
+//     moves cfgFile away from it.
+//
+// One of them is cfgFile itself when XDG_CONFIG_HOME is unset. Missing, it is
+// passed over; if a concurrent first run published it meanwhile,
+// publishConfig keeps it and nothing is removed. Outside darwin the variable
+// was always honored and there is one location, so only defaults are written.
+// Parameterized on goos like userDir.
+func bootstrapConfig(goos, cfgFile string) error {
+	home, err := os.UserHomeDir()
+	if goos == "darwin" && err == nil {
+		for _, old := range []string{
+			filepath.Join(home, ".config", "a", "config.yaml"),
+			filepath.Join(home, "Library", "Application Support", "a", "config.yaml"),
+		} {
+			if found, err := moveConfig(old, cfgFile); found {
+				return err
+			}
+		}
+	}
+	data, err := yamlMarshal(&Config{CacheTTLMinutes: defaultCacheTTLMinutes})
+	if err != nil {
+		return err
+	}
+	_, err = publishConfig(cfgFile, data)
+	return err
+}
+
+// moveConfig moves the config at old to cfgFile for bootstrapConfig. found is
+// false, with a nil error, when old holds no config: ENOENT, or ENOTDIR for a
+// file named ~/.config, which is why userDir passed it over. Any other failure
+// is an error naming the path, and found is true, so no defaults are written
+// over the settings old holds.
+//
+// The move is a copy and a removal, not os.Rename. A rename fails when
+// XDG_CONFIG_HOME is on another volume, and it carries a symlink's relative
+// target text to a directory the target no longer resolves from, so the next
+// run finds a dangling link and replaces it with defaults. Reading through the
+// link writes its content as a regular file and leaves the target alone.
+//
+// old is removed only after the copy and its directory entry are synced. A
+// rename only moved an inode, but a copy is new data: a host crash after the
+// removal and before writeback could leave an empty copy and no old file. A
+// failed sync keeps old; the copy is published, so the next run loads it.
+func moveConfig(old, cfgFile string) (found bool, err error) {
+	// #nosec G304 -- one of bootstrapConfig's fixed paths under the home directory
+	data, err := os.ReadFile(old)
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+		return false, nil
+	}
+	if err != nil {
+		return true, fmt.Errorf("reading the config to move to %s: %w", cfgFile, err)
+	}
+	published, err := publishConfig(cfgFile, data)
+	if err != nil {
+		return true, fmt.Errorf("copying the config at %s to %s: %w", old, cfgFile, err)
+	}
+	if !published {
+		return true, nil
+	}
+	if err := errors.Join(syncPath(cfgFile), syncPath(filepath.Dir(cfgFile))); err != nil {
+		return true, fmt.Errorf("syncing the config copied to %s: %w", cfgFile, err)
+	}
+	if err := os.Remove(old); err != nil {
+		return true, fmt.Errorf("removing the config copied to %s: %w", cfgFile, err)
+	}
+	return true, nil
+}
+
+// publishConfig writes data at cfgFile through createAtomic and reports whether
+// it did. InitConfigPaths checks cfgFile before bootstrapping, but two first
+// runs can both pass that check. With os.Rename the later one replaced the
+// earlier one's config, a migrated one included, after the old file was already
+// removed. A config found at cfgFile is therefore kept: published is false and
+// the error nil, so the old file stays for the run that published.
+func publishConfig(cfgFile string, data []byte) (published bool, err error) {
+	err = createAtomic(cfgFile, ".config-*.yaml", writeBytes(data))
+	if errors.Is(err, os.ErrExist) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // Config represents the application's YAML configuration.
@@ -153,7 +313,7 @@ type ConfigPaths struct {
 
 // InitConfigPaths initializes configuration and cache directories and returns their paths.
 func InitConfigPaths() (ConfigPaths, error) {
-	configDir, err := userConfigDir(runtime.GOOS)
+	configDir, err := userDir(runtime.GOOS, "XDG_CONFIG_HOME", ".config", "Application Support", os.UserConfigDir)
 	if err != nil {
 		return ConfigPaths{}, err
 	}
@@ -164,15 +324,15 @@ func InitConfigPaths() (ConfigPaths, error) {
 		return ConfigPaths{}, err
 	}
 
-	// Materialize a default config on first run so the `config` command (and any
-	// other command whose PreRun loads config) can bootstrap without a manual step.
+	// Materialize a config on first run so the `config` command (and any other
+	// command whose PreRun loads config) can bootstrap without a manual step.
 	if _, err := os.Stat(cfgFile); errors.Is(err, os.ErrNotExist) {
-		if err := SaveConfig(cfgFile, &Config{CacheTTLMinutes: defaultCacheTTLMinutes}); err != nil {
+		if err := bootstrapConfig(runtime.GOOS, cfgFile); err != nil {
 			return ConfigPaths{}, err
 		}
 	}
 
-	cacheBase, err := os.UserCacheDir()
+	cacheBase, err := userDir(runtime.GOOS, "XDG_CACHE_HOME", ".cache", "Caches", os.UserCacheDir)
 	if err != nil {
 		return ConfigPaths{}, err
 	}
@@ -189,7 +349,7 @@ func InitConfigPaths() (ConfigPaths, error) {
 
 // LoadConfig loads configuration from the YAML file.
 //
-// cfgFile is supplied by InitConfigPaths (derived from os.UserConfigDir), not from
+// cfgFile is supplied by InitConfigPaths (derived from userDir), not from
 // user input, so it is trusted. InitConfigPaths also writes the default file on
 // first run, so a missing file here is an error. A separate in-memory default
 // for that case used to disagree with the written one (cache TTL 0, i.e.
@@ -208,7 +368,7 @@ func LoadConfig(cfgFile string) (*Config, error) {
 			"config file %s is group/other accessible (perms %#o); fix it with: chmod 600 %s",
 			cfgFile, perm, cfgFile)
 	}
-	// #nosec G304 -- cfgFile is supplied by InitConfigPaths (os.UserConfigDir-derived), not user input
+	// #nosec G304 -- cfgFile is supplied by InitConfigPaths (userDir-derived), not user input
 	data, err := os.ReadFile(cfgFile)
 	if err != nil {
 		return nil, err
@@ -233,8 +393,8 @@ func LoadConfig(cfgFile string) (*Config, error) {
 //
 // The state directory follows $XDG_STATE_HOME (default ~/.local/state) rather
 // than a hardcoded ~/.state, which is not a location any specification defines.
-// The config and cache paths already honor their XDG variables via
-// os.UserConfigDir/os.UserCacheDir; the log opting out stranded state in
+// The config and cache paths already honor their XDG variables via userDir;
+// the log opting out stranded state in
 // ~/.state whenever a user relocated the other two. The standard library has no
 // os.UserStateDir, so this is resolved by hand.
 func applyConfigDefaults(cfg *Config) error {

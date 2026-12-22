@@ -1,9 +1,60 @@
 #!/usr/bin/env bash
-#MISE description="Rehearse a release with GoReleaser (snapshot, nothing published)"
-# No --skip-publish: GoReleaser v2 removed the individual --skip-* flags in
-# favour of --skip=<option>, so the pinned version rejected the whole command
-# with "unknown flag" and this rehearsal never ran. --snapshot already implies
-# --skip=announce,publish,validate, so nothing needs to replace it.
+#MISE description="Tag the next version and push it; the release workflow publishes it"
+# Pushing the tag is the release: release.yml builds, signs and publishes it.
+# HEAD must be exactly origin's main, read from FETCH_HEAD: fetch updates the
+# origin/main ref only when the fetch refspec maps main. A tag carries the
+# commits it points at, and the branch ruleset does not cover tags, so tagging
+# unpushed work would publish it without a pull request.
 set -euo pipefail
 
-goreleaser release --clean --snapshot
+# --porcelain, not git diff: diff compares tracked files only, so a new file
+# left out of a commit would pass and be missing from the tagged release.
+# --untracked-files=normal overrides a status.showUntrackedFiles=no that would
+# hide it. An assignment, not a test, so set -e stops on a failing git status.
+dirty=$(git status --porcelain --untracked-files=normal)
+if [ -n "$dirty" ]; then
+  echo "Error: working tree is not clean" >&2
+  exit 1
+fi
+if [ "$(git rev-parse --abbrev-ref HEAD)" != "main" ]; then
+  echo "Error: not on main branch" >&2
+  exit 1
+fi
+git fetch --quiet --tags origin main
+if [ "$(git rev-parse HEAD)" != "$(git rev-parse FETCH_HEAD)" ]; then
+  echo "Error: main is not the same commit as origin/main" >&2
+  exit 1
+fi
+
+tag=$(svu next --tag.pattern 'v*')
+
+# Go ignores a v2+ tag unless the module path ends in the same /vN, so
+# `go install ...@latest` would stay on v1. Renovate marks no update breaking
+# (github>ivuorinen/renovate-config), so a major comes from a commit marked
+# `!` or `BREAKING CHANGE:` by hand; stop if the module path did not move with it.
+major=${tag%%.*}
+# GOWORK=off: inside a go.work workspace, `go list -m` prints every module in it.
+module=$(GOWORK=off go list -m)
+if [[ "$major" != v[01] && "$module" != */"$major" ]]; then
+  echo "Error: svu picked $tag, but the module path $module does not end in /$major" >&2
+  echo "Commits marked breaking since the last tag:" >&2
+  git log "$(svu current --tag.pattern 'v*')..HEAD" --format='  %h %s' \
+    --extended-regexp --grep='^[a-z]+(\([^)]*\))?!:' --grep='BREAKING[ -]CHANGE:' >&2
+  echo "Move the module path to $module/$major, or, if no commit warrants a major, push the tag by hand:" >&2
+  echo "  git tag -a vX.Y.Z -m 'Release vX.Y.Z' && git push origin vX.Y.Z" >&2
+  exit 1
+fi
+
+echo "Releasing $tag..."
+git tag -a "$tag" -m "Release $tag"
+# A tag left by a failed push makes svu pick the same version next run, which
+# `git tag -a` then refuses. Deleting it keeps this task the retry. A tag that did
+# reach origin returns with the next run's fetch, and that run stops with
+# "already exists" rather than releasing twice.
+if ! git push origin "$tag"; then
+  git tag -d "$tag" >/dev/null
+  echo "Error: pushing $tag failed; the local tag is deleted, so run 'mise run release' again" >&2
+  echo "If that run stops with \"already exists\", the push did reach origin: check the Release workflow for $tag" >&2
+  exit 1
+fi
+echo "Tag $tag pushed. GitHub Actions will build, sign and publish the release."
