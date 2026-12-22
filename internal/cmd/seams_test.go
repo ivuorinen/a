@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -101,6 +102,64 @@ func TestBootstrapConfig_MarshalError(t *testing.T) {
 	entries, readErr := os.ReadDir(dir)
 	require.NoError(t, readErr)
 	assert.Empty(t, entries, "a marshal failure must happen before any temp file exists")
+}
+
+// ---------------------------------------------------------------------------
+// linkFile
+// ---------------------------------------------------------------------------
+
+// A filesystem without hard links rejects os.Link with an error other than
+// EEXIST (Linux vfat answers EPERM). A config directory on one must still get
+// its first config, or every run stops on the same error.
+func TestCreateAtomic_NoHardLinks(t *testing.T) {
+	orig := linkFile
+	linkFile = func(oldname, newname string) error {
+		return &os.LinkError{Op: "link", Old: oldname, New: newname, Err: syscall.EPERM}
+	}
+	t.Cleanup(func() { linkFile = orig })
+
+	dir := t.TempDir()
+	target := filepath.Join(dir, "config.yaml")
+	require.NoError(t, createAtomic(target, ".config-*.yaml", writeBytes([]byte("github_user: x\n"))))
+	data, err := os.ReadFile(target) // #nosec G304 -- test temp path
+	require.NoError(t, err)
+	assert.Equal(t, "github_user: x\n", string(data))
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	assert.Len(t, entries, 1, "only the published file; the temp file must be gone")
+}
+
+// ---------------------------------------------------------------------------
+// syncPath
+// ---------------------------------------------------------------------------
+
+// moveConfig syncs both the copy and the directory holding its entry, so both
+// must be syncable on the platforms the tests run on; a path that is gone is not.
+func TestSyncPath(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "config.yaml")
+	require.NoError(t, os.WriteFile(file, []byte("github_user: x\n"), 0o600))
+	require.NoError(t, syncPath(file))
+	require.NoError(t, syncPath(dir))
+	assert.ErrorIs(t, syncPath(filepath.Join(dir, "missing")), os.ErrNotExist)
+}
+
+// The old config is removed only once its copy is on the disk: a host crash
+// after the removal but before writeback would otherwise lose both. A sync
+// that fails therefore keeps the old file, and the published copy is loaded
+// by the next run.
+func TestBootstrapConfig_SyncError(t *testing.T) {
+	orig := syncPath
+	syncPath = func(string) error { return errors.New("simulated sync failure") }
+	t.Cleanup(func() { syncPath = orig })
+
+	legacy := legacyConfig(t)
+	cfgFile := filepath.Join(t.TempDir(), "config.yaml")
+	err := bootstrapConfig("darwin", cfgFile)
+	assert.ErrorContains(t, err, "simulated sync failure")
+	assert.ErrorContains(t, err, cfgFile)
+	assert.FileExists(t, legacy, "the old file must survive an unsynced copy")
+	assert.FileExists(t, cfgFile)
 }
 
 func TestFormatConfig_MarshalError(t *testing.T) {

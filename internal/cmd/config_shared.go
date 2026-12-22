@@ -88,17 +88,43 @@ func writeAtomic(target, pattern string, fill func(io.Writer) error) error {
 	return writeThrough(target, pattern, fill, os.Rename)
 }
 
+// linkFile wraps os.Link so a test can stand in for a filesystem that rejects
+// hard links, which no temp directory on a supported platform does.
+var linkFile = os.Link
+
+// syncPath flushes a file's data, or a directory's entries, to the disk. It is
+// a package variable because a failing fsync cannot be provoked on a real file;
+// see moveConfig for why its result matters.
+var syncPath = func(path string) error {
+	// #nosec G304 -- a path this package just wrote, not user input
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	return errors.Join(f.Sync(), f.Close())
+}
+
 // createAtomic is writeAtomic for a file that must not be replaced once it
 // exists. os.Rename replaces target unconditionally, so of two processes
 // creating the same file the last one wins; os.Link fails while target exists,
 // so the first one's file stays and the other gets an error matching
-// os.ErrExist. The temp file is removed either way. It needs a filesystem with
-// hard links, which the home-directory filesystems of every supported platform
-// have.
+// os.ErrExist. The temp file is removed either way.
+//
+// A filesystem without hard links fails the link with another error, and then
+// the temp file is renamed into place instead: refusing would stop every run
+// on such a config directory, since none would ever write the file. There the
+// guarantee falls back to writeAtomic's, the last of two concurrent creators
+// wins, the Stat-to-rename race ensureWritableOutput also accepts. A rename
+// that fails for the reason the link did, such as a read-only directory,
+// returns its own error.
 func createAtomic(target, pattern string, fill func(io.Writer) error) error {
 	return writeThrough(target, pattern, fill, func(tmp, target string) error {
 		defer func() { _ = os.Remove(tmp) }()
-		return os.Link(tmp, target)
+		err := linkFile(tmp, target)
+		if err != nil && !errors.Is(err, os.ErrExist) {
+			return os.Rename(tmp, target)
+		}
+		return err
 	})
 }
 
@@ -221,8 +247,12 @@ func bootstrapConfig(goos, cfgFile string) error {
 // XDG_CONFIG_HOME is on another volume, and it carries a symlink's relative
 // target text to a directory the target no longer resolves from, so the next
 // run finds a dangling link and replaces it with defaults. Reading through the
-// link writes its content as a regular file and leaves the target alone. old
-// is removed only after publishConfig published the copy.
+// link writes its content as a regular file and leaves the target alone.
+//
+// old is removed only after the copy and its directory entry are synced. A
+// rename only moved an inode, but a copy is new data: a host crash after the
+// removal and before writeback could leave an empty copy and no old file. A
+// failed sync keeps old; the copy is published, so the next run loads it.
 func moveConfig(old, cfgFile string) (found bool, err error) {
 	// #nosec G304 -- one of bootstrapConfig's fixed paths under the home directory
 	data, err := os.ReadFile(old)
@@ -238,6 +268,9 @@ func moveConfig(old, cfgFile string) (found bool, err error) {
 	}
 	if !published {
 		return true, nil
+	}
+	if err := errors.Join(syncPath(cfgFile), syncPath(filepath.Dir(cfgFile))); err != nil {
+		return true, fmt.Errorf("syncing the config copied to %s: %w", cfgFile, err)
 	}
 	if err := os.Remove(old); err != nil {
 		return true, fmt.Errorf("removing the config copied to %s: %w", cfgFile, err)
