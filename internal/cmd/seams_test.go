@@ -162,6 +162,27 @@ func TestBootstrapConfig_SyncError(t *testing.T) {
 	assert.FileExists(t, cfgFile)
 }
 
+// The directory sync is what makes the copy's entry durable, and with the file
+// sync passing, only this case fails if it is dropped or its error ignored.
+func TestBootstrapConfig_DirSyncError(t *testing.T) {
+	cfgFile := filepath.Join(t.TempDir(), "config.yaml")
+	cfgDir := filepath.Dir(cfgFile)
+	orig := syncPath
+	syncPath = func(path string) error {
+		if path == cfgDir {
+			return errors.New("simulated directory sync failure")
+		}
+		return nil
+	}
+	t.Cleanup(func() { syncPath = orig })
+
+	legacy := legacyConfig(t)
+	err := bootstrapConfig("darwin", cfgFile)
+	assert.ErrorContains(t, err, "simulated directory sync failure")
+	assert.FileExists(t, legacy, "the old file must survive an unsynced directory entry")
+	assert.FileExists(t, cfgFile)
+}
+
 func TestFormatConfig_MarshalError(t *testing.T) {
 	withFailingMarshal(t)
 
