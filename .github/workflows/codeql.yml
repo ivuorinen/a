@@ -33,7 +33,7 @@ jobs:
         language: ["actions", "go"]
     steps:
       - name: CodeQL Analysis
-        uses: ivuorinen/actions/codeql-analysis@3a628959d3e48e34cd49c93d4e62401b5d4bedd1 # v2026.12.22
+        uses: ivuorinen/actions/codeql-analysis@5d72afe7b1289d19309d06d1a575d8106bed4b51 # v2026.12.23
         with:
           language: ${{ matrix.language }}
           queries: security-and-quality
