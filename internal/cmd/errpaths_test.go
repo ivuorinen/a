@@ -32,10 +32,6 @@ func fileHome(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", "")
 }
 
-// The config and cache MkdirAll failures produce the same "not a directory"
-// text, so each test also asserts the path in the message. Without that, the
-// two are interchangeable: swap the branches in InitConfigPaths and both still
-// pass, proving only that something somewhere failed.
 func TestInitConfigPaths_ConfigMkdirError(t *testing.T) {
 	blocked := blockedPath(t)
 	t.Setenv("HOME", t.TempDir())
@@ -50,17 +46,17 @@ func TestInitConfigPaths_ConfigMkdirError(t *testing.T) {
 	assert.ErrorContains(t, err, filepath.Dir(blocked), "the failure must name the config path")
 }
 
-func TestInitConfigPaths_CacheMkdirError(t *testing.T) {
-	blocked := blockedPath(t)
+// The cache only saves a network request, so a directory it cannot have must not
+// stop commands that never use it, such as decrypt.
+func TestInitConfigPaths_UnusableCacheDir(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "cfg"))
-	t.Setenv("XDG_CACHE_HOME", blocked)
+	t.Setenv("XDG_CACHE_HOME", blockedPath(t))
 
-	_, err := InitConfigPaths()
-	require.Error(t, err)
-	assert.ErrorContains(t, err, "not a directory")
-	assert.ErrorContains(t, err, filepath.Dir(blocked), "the failure must name the cache path")
+	paths, err := InitConfigPaths()
+	require.NoError(t, err)
+	assert.FileExists(t, paths.ConfigFile)
 }
 
 func TestLoadConfig_StatError(t *testing.T) {

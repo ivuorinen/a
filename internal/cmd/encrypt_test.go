@@ -45,7 +45,8 @@ func TestReadKeyCache(t *testing.T) {
 }
 
 func TestWriteKeyCache(t *testing.T) {
-	dir := t.TempDir()
+	// InitConfigPaths leaves the directory to the first write.
+	dir := filepath.Join(t.TempDir(), "cache", "a")
 	cachePath := filepath.Join(dir, "user.keys")
 	writeKeyCache(cachePath, []byte("ssh-rsa X\n"), discardLogger())
 
@@ -56,6 +57,9 @@ func TestWriteKeyCache(t *testing.T) {
 	info, err := os.Stat(cachePath)
 	require.NoError(t, err)
 	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm(), "cache file must be 0600")
+	info, err = os.Stat(dir)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o700), info.Mode().Perm(), "cache directory must be 0700")
 }
 
 // A fresh cache entry must be served without any network access.
@@ -256,9 +260,18 @@ func TestEncryptCmd_BuildArgsError(t *testing.T) {
 	assert.ErrorContains(t, c.RunE(c, nil), "empty recipient")
 }
 
+// Caching is best effort: neither failure may stop an encryption that already
+// has the keys, and each must say why the next one goes to the network again.
 func TestWriteKeyCache_ErrorIsNonFatal(t *testing.T) {
-	// Parent directory does not exist: write fails but must not panic.
-	badPath := filepath.Join(t.TempDir(), "missing-dir", "u.keys")
-	writeKeyCache(badPath, []byte("ssh-rsa X\n"), discardLogger())
-	assert.NoFileExists(t, badPath)
+	for name, cachePath := range map[string]string{
+		"directory cannot be created": filepath.Join(blockedPath(t), "u.keys"),
+		"file cannot be written":      t.TempDir(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			var logged bytes.Buffer
+			writeKeyCache(cachePath, []byte("ssh-rsa X\n"), slog.New(slog.NewTextHandler(&logged, nil)))
+			assert.Contains(t, logged.String(), "Failed to cache GitHub keys")
+			assert.NoFileExists(t, cachePath)
+		})
+	}
 }

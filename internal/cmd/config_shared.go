@@ -326,7 +326,11 @@ type ConfigPaths struct {
 	CacheDir   string
 }
 
-// InitConfigPaths initializes configuration and cache directories and returns their paths.
+// InitConfigPaths creates the config directory and, on first run, the config, and
+// returns the config and cache paths. It leaves the cache directory to
+// writeKeyCache: made here, an XDG_CACHE_HOME at a path a config is read from
+// left a directory in the config's place, and one that could not be created
+// failed commands that never use the cache.
 func InitConfigPaths() (ConfigPaths, error) {
 	configDir, err := userDir(runtime.GOOS, "XDG_CONFIG_HOME", ".config", "Application Support", os.UserConfigDir)
 	if err != nil {
@@ -340,28 +344,16 @@ func InitConfigPaths() (ConfigPaths, error) {
 	if err != nil {
 		return ConfigPaths{}, err
 	}
-	cacheDir := filepath.Join(cacheBase, "a")
-	// Below cfgFile, the cache directory would make config.yaml a directory. The
-	// bootstrap would take that for an existing config, and every later run would
-	// fail on it even with the variable corrected. This compares the paths as
-	// written, so one that reaches cfgFile through a symlink is not caught.
-	if strings.HasPrefix(cacheDir, cfgFile+string(filepath.Separator)) {
-		return ConfigPaths{}, fmt.Errorf(
-			"cache directory %s is inside the config file's path; set XDG_CACHE_HOME to another directory", cacheDir)
-	}
 
 	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
-		return ConfigPaths{}, err
-	}
-	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
 		return ConfigPaths{}, err
 	}
 
 	// Materialize a config on first run so the `config` command (and any other
 	// command whose PreRun loads config) can bootstrap without a manual step.
-	// Last, after the cache directory: on darwin this can move an old config
-	// away from where an older release reads it, which a run that then failed
-	// would have done for nothing.
+	// Last, after the cache path is resolved: on darwin this can move an old
+	// config away from where an older release reads it, which a run that then
+	// failed would have done for nothing.
 	if _, err := os.Stat(cfgFile); errors.Is(err, os.ErrNotExist) {
 		if err := bootstrapConfig(runtime.GOOS, cfgFile); err != nil {
 			return ConfigPaths{}, err
@@ -370,7 +362,7 @@ func InitConfigPaths() (ConfigPaths, error) {
 
 	return ConfigPaths{
 		ConfigFile: cfgFile,
-		CacheDir:   cacheDir,
+		CacheDir:   filepath.Join(cacheBase, "a"),
 	}, nil
 }
 

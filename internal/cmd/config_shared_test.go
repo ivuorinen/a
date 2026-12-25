@@ -125,7 +125,7 @@ func TestInitConfigPaths_Full(t *testing.T) {
 	require.NoError(t, err)
 	assert.DirExists(t, filepath.Dir(paths.ConfigFile))
 	assert.FileExists(t, paths.ConfigFile)
-	assert.DirExists(t, paths.CacheDir)
+	assert.NoDirExists(t, paths.CacheDir, "the first cached key creates it")
 
 	cfg, err := LoadConfig(paths.ConfigFile)
 	require.NoError(t, err)

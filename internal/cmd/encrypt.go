@@ -317,14 +317,19 @@ func readKeyCache(cachePath string, ttlMinutes int) ([]string, bool) {
 	return parseKeyLines(string(data)), true
 }
 
-// writeKeyCache stores the raw .keys response; failures are non-fatal (best effort).
+// writeKeyCache stores the raw .keys response, creating the cache directory on
+// first use; failures are non-fatal (best effort).
 //
 // Through writeAtomic rather than os.WriteFile: readKeyCache takes any file
 // younger than the TTL as a hit, and os.WriteFile truncates in place, so a
 // concurrent encrypt to the same user could read the cache empty (and fail) or
 // half-written (and encrypt to a subset of the user's keys).
 func writeKeyCache(cachePath string, body []byte, log *slog.Logger) {
-	if err := writeAtomic(cachePath, ".keys-*", writeBytes(body)); err != nil {
+	err := os.MkdirAll(filepath.Dir(cachePath), 0o700)
+	if err == nil {
+		err = writeAtomic(cachePath, ".keys-*", writeBytes(body))
+	}
+	if err != nil {
 		log.Warn("Failed to cache GitHub keys", "path", cachePath, "error", err)
 	}
 }

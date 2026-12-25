@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"testing"
 
@@ -400,55 +401,58 @@ func TestInitConfigPaths_UserCacheDirError(t *testing.T) {
 	assert.ErrorContains(t, err, "$HOME", "the cache-dir failure must name the unresolvable home")
 }
 
-// A cache directory that cannot be created fails the run, so it is made before
-// the first config is written: on macOS that write moves the old config away
-// from where an older release reads it, and a run that fails anyway must not.
+// A relative XDG_CACHE_HOME fails the run, so it is resolved before the first
+// config is written: on macOS that write moves the old config away from where an
+// older release reads it, and a run that fails anyway must not.
 func TestInitConfigPaths_CacheErrorWritesNoConfig(t *testing.T) {
 	legacy := legacyConfig(t)
 	cfgHome := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", cfgHome)
-	cacheFile := filepath.Join(t.TempDir(), "cache")
-	require.NoError(t, os.WriteFile(cacheFile, nil, 0o600))
-	t.Setenv("XDG_CACHE_HOME", cacheFile)
+	t.Setenv("XDG_CACHE_HOME", "relative")
 
 	_, err := InitConfigPaths()
 	require.Error(t, err)
 	assert.NoFileExists(t, filepath.Join(cfgHome, "a", "config.yaml"))
-	assert.FileExists(t, legacy)
+	// Only macOS moves it, so elsewhere, CI included, this could not fail.
+	if runtime.GOOS == "darwin" {
+		assert.FileExists(t, legacy)
+	}
 }
 
-// A cache directory at or below config.yaml would be created as a directory with
-// the config's name. The bootstrap then takes the config for present, and every
-// later run fails on it, even with XDG_CACHE_HOME corrected.
-func TestInitConfigPaths_CacheInsideConfigFile(t *testing.T) {
-	setup := func(t *testing.T, suffix string) (cfgDir string) {
-		t.Helper()
-		t.Setenv("HOME", t.TempDir())
-		cfgHome := t.TempDir()
-		t.Setenv("XDG_CONFIG_HOME", cfgHome)
-		cfgDir = filepath.Join(cfgHome, "a")
-		t.Setenv("XDG_CACHE_HOME", filepath.Join(cfgDir, "config.yaml")+suffix)
-		return cfgDir
-	}
+// A cache directory made before the config, at a path a config is read from,
+// leaves a directory there: every later run then fails on it, even with
+// XDG_CACHE_HOME corrected. Made on first use, it finds the config in the way.
+func TestInitConfigPaths_CacheAtConfigPath(t *testing.T) {
+	for name, cacheHome := range map[string]func(home, cfgHome string) string{
+		"the config file": func(_, cfgHome string) string {
+			return filepath.Join(cfgHome, "a", "config.yaml")
+		},
+		"the config file through a symlink": func(home, cfgHome string) string {
+			alias := filepath.Join(home, "alias")
+			require.NoError(t, os.Symlink(cfgHome, alias))
+			return filepath.Join(alias, "a", "config.yaml")
+		},
+		"the old macOS config file": func(home, _ string) string {
+			return filepath.Join(home, ".config", "a", "config.yaml")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			home, cfgHome := t.TempDir(), t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("XDG_CONFIG_HOME", cfgHome)
+			t.Setenv("XDG_CACHE_HOME", cacheHome(home, cfgHome))
+			t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
 
-	for _, suffix := range []string{"", "/", "/cache"} {
-		t.Run("refused at config.yaml"+suffix, func(t *testing.T) {
-			cfgDir := setup(t, suffix)
-			_, err := InitConfigPaths()
-			require.Error(t, err)
-			assert.ErrorContains(t, err, "XDG_CACHE_HOME", "the error must name the setting to change")
-			assert.NoDirExists(t, cfgDir, "nothing may be created")
+			paths, err := InitConfigPaths()
+			require.NoError(t, err)
+			writeKeyCache(filepath.Join(paths.CacheDir, "u.keys"), []byte("ssh-rsa X\n"), discardLogger())
+
+			_, err = InitConfigPaths()
+			require.NoError(t, err)
+			_, err = LoadConfig(paths.ConfigFile)
+			require.NoError(t, err, "the config must still load")
 		})
 	}
-
-	// Only the path itself collides, not a name that starts the same way.
-	t.Run("accepted beside config.yaml", func(t *testing.T) {
-		cfgDir := setup(t, "-cache")
-		paths, err := InitConfigPaths()
-		require.NoError(t, err)
-		assert.FileExists(t, paths.ConfigFile)
-		assert.Equal(t, filepath.Join(cfgDir, "config.yaml-cache", "a"), paths.CacheDir)
-	})
 }
 
 // applyConfigDefaults resolves the state directory through os.UserHomeDir rather
