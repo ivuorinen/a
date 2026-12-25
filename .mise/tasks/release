@@ -42,8 +42,9 @@ fi
 # (github>ivuorinen/renovate-config), so a major comes from a commit marked
 # `!` or `BREAKING CHANGE:` by hand; stop if the module path did not move with it.
 major=${tag%%.*}
-# GOWORK=off: inside a go.work workspace, `go list -m` prints every module in it.
-module=$(GOWORK=off go list -m)
+# From $commit, not `go list -m`: that reads the checkout, so one made in another
+# shell since the check would have its module path approved for this tag.
+module=$(git show "$commit:go.mod" | awk '$1 == "module" { print $2 }')
 if [[ "$major" != v[01] && "$module" != */"$major" ]]; then
   echo "Error: svu picked $tag, but the module path $module does not end in /$major" >&2
   echo "Commits marked breaking since the last tag:" >&2
