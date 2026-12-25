@@ -241,7 +241,9 @@ func bootstrapConfig(goos, cfgFile string) error {
 // false, with a nil error, when old holds no config: ENOENT, or ENOTDIR for a
 // file named ~/.config, which is why userDir passed it over. Any other failure
 // is an error naming the path, and found is true, so no defaults are written
-// over the settings old holds.
+// over the settings old holds. That includes a link whose target is missing,
+// which only Lstat tells apart from no file: the target can come back, with a
+// volume not mounted yet, and with defaults at cfgFile it would never be moved.
 //
 // old must pass checkConfigPerm, as LoadConfig requires of cfgFile. The copy is
 // created 0600, so without the check a config group or other could have edited
@@ -260,10 +262,10 @@ func bootstrapConfig(goos, cfgFile string) error {
 // removal and before writeback could leave an empty copy and no old file. A
 // failed sync keeps old; the copy is published, so the next run loads it.
 func moveConfig(old, cfgFile string) (found bool, err error) {
-	info, err := os.Stat(old)
-	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+	if _, err := os.Lstat(old); errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
 		return false, nil
 	}
+	info, err := os.Stat(old)
 	if err != nil {
 		return true, fmt.Errorf("reading the config to move to %s: %w", cfgFile, err)
 	}

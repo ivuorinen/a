@@ -333,17 +333,23 @@ func TestBootstrapConfig(t *testing.T) {
 		assert.NoFileExists(t, cfgFile)
 	})
 
-	// A link that resolves to nothing readable is not a missing file: it stops
-	// the run the same way.
-	t.Run("darwin reports an old config it cannot resolve", func(t *testing.T) {
-		legacy, cfgFile := legacyConfig(t), newPath(t)
-		require.NoError(t, os.Remove(legacy))
-		require.NoError(t, os.Symlink(filepath.Base(legacy), legacy))
-		err := bootstrapConfig("darwin", cfgFile)
-		require.Error(t, err)
-		assert.ErrorContains(t, err, legacy)
-		assert.NoFileExists(t, cfgFile)
-	})
+	// A link that resolves to nothing is not a missing file. Its target can come
+	// back, with a volume that was not mounted, and defaults written meanwhile
+	// would keep the settings it holds from ever being moved.
+	for name, target := range map[string]string{
+		"loops":               "config.yaml",
+		"has lost its target": "missing.yaml",
+	} {
+		t.Run("darwin reports an old config link that "+name, func(t *testing.T) {
+			legacy, cfgFile := legacyConfig(t), newPath(t)
+			require.NoError(t, os.Remove(legacy))
+			require.NoError(t, os.Symlink(target, legacy))
+			err := bootstrapConfig("darwin", cfgFile)
+			require.Error(t, err)
+			assert.ErrorContains(t, err, legacy)
+			assert.NoFileExists(t, cfgFile)
+		})
+	}
 
 	// LoadConfig refuses a config that group or other can access, because they
 	// could have changed it. The copy is created 0600, so moving it would accept
