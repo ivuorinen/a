@@ -417,6 +417,40 @@ func TestInitConfigPaths_CacheErrorWritesNoConfig(t *testing.T) {
 	assert.FileExists(t, legacy)
 }
 
+// A cache directory at or below config.yaml would be created as a directory with
+// the config's name. The bootstrap then takes the config for present, and every
+// later run fails on it, even with XDG_CACHE_HOME corrected.
+func TestInitConfigPaths_CacheInsideConfigFile(t *testing.T) {
+	setup := func(t *testing.T, suffix string) (cfgDir string) {
+		t.Helper()
+		t.Setenv("HOME", t.TempDir())
+		cfgHome := t.TempDir()
+		t.Setenv("XDG_CONFIG_HOME", cfgHome)
+		cfgDir = filepath.Join(cfgHome, "a")
+		t.Setenv("XDG_CACHE_HOME", filepath.Join(cfgDir, "config.yaml")+suffix)
+		return cfgDir
+	}
+
+	for _, suffix := range []string{"", "/", "/cache"} {
+		t.Run("refused at config.yaml"+suffix, func(t *testing.T) {
+			cfgDir := setup(t, suffix)
+			_, err := InitConfigPaths()
+			require.Error(t, err)
+			assert.ErrorContains(t, err, "XDG_CACHE_HOME", "the error must name the setting to change")
+			assert.NoDirExists(t, cfgDir, "nothing may be created")
+		})
+	}
+
+	// Only the path itself collides, not a name that starts the same way.
+	t.Run("accepted beside config.yaml", func(t *testing.T) {
+		cfgDir := setup(t, "-cache")
+		paths, err := InitConfigPaths()
+		require.NoError(t, err)
+		assert.FileExists(t, paths.ConfigFile)
+		assert.Equal(t, filepath.Join(cfgDir, "config.yaml-cache", "a"), paths.CacheDir)
+	})
+}
+
 // applyConfigDefaults resolves the state directory through os.UserHomeDir rather
 // than os.Getenv("HOME") so an unset HOME errors instead of silently producing
 // the relative path ".local/state/a".

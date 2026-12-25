@@ -333,15 +333,24 @@ func InitConfigPaths() (ConfigPaths, error) {
 
 	cfgDir := filepath.Join(configDir, "a")
 	cfgFile := filepath.Join(cfgDir, "config.yaml")
-	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
-		return ConfigPaths{}, err
-	}
 
 	cacheBase, err := userDir(runtime.GOOS, "XDG_CACHE_HOME", ".cache", "Caches", os.UserCacheDir)
 	if err != nil {
 		return ConfigPaths{}, err
 	}
 	cacheDir := filepath.Join(cacheBase, "a")
+	// Below cfgFile, the cache directory would make config.yaml a directory. The
+	// bootstrap would take that for an existing config, and every later run would
+	// fail on it even with the variable corrected. This compares the paths as
+	// written, so one that reaches cfgFile through a symlink is not caught.
+	if strings.HasPrefix(cacheDir, cfgFile+string(filepath.Separator)) {
+		return ConfigPaths{}, fmt.Errorf(
+			"cache directory %s is inside the config file's path; set XDG_CACHE_HOME to another directory", cacheDir)
+	}
+
+	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+		return ConfigPaths{}, err
+	}
 	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
 		return ConfigPaths{}, err
 	}
