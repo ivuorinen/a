@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -76,8 +77,9 @@ func TestShellQuote(t *testing.T) {
 		"/tmp/$HOME/`id`/*",
 	} {
 		t.Run(path, func(t *testing.T) {
-			// #nosec G204 -- the quoting of fixed test paths is what is under test
-			out, err := exec.Command("sh", "-c", "printf '[%s]' "+shellQuote(path)).Output()
+			sh := exec.Command("sh")
+			sh.Stdin = strings.NewReader("printf '[%s]' " + shellQuote(path))
+			out, err := sh.Output()
 			require.NoError(t, err)
 			assert.Equal(t, "["+path+"]", string(out))
 		})
