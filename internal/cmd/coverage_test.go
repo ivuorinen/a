@@ -256,7 +256,8 @@ func TestParseSSHIdentity_PubKeyFallback(t *testing.T) {
 	})
 
 	t.Run("missing .pub names the conversion command", func(t *testing.T) {
-		dir := t.TempDir()
+		dir := filepath.Join(t.TempDir(), "my keys")
+		require.NoError(t, os.Mkdir(dir, 0o700))
 		priv, pub := makePEMEncryptedKey(t, dir, pass)
 		require.NoError(t, os.Remove(pub))
 
@@ -265,8 +266,8 @@ func TestParseSSHIdentity_PubKeyFallback(t *testing.T) {
 		_, err = parseSSHIdentity(priv, pemBytes)
 		require.Error(t, err)
 		assert.ErrorContains(t, err, "public key is unavailable")
-		assert.ErrorContains(t, err, "ssh-keygen -p -m RFC4716",
-			"the error must name the fix, not just the problem")
+		assert.ErrorContains(t, err, "ssh-keygen -p -m RFC4716 -f '"+priv+"'",
+			"the error must name a fix that can be pasted, not just the problem")
 	})
 
 	t.Run("corrupt .pub is reported against the .pub path", func(t *testing.T) {

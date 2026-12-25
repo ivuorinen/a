@@ -3,6 +3,7 @@ package cmd
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"testing"
@@ -48,7 +49,8 @@ func TestLoadConfig_MissingIsAnError(t *testing.T) {
 func TestLoadConfig_RejectsGroupOtherPerms(t *testing.T) {
 	for _, mode := range []os.FileMode{0o640, 0o604, 0o644, 0o610, 0o601} {
 		t.Run(fmt.Sprintf("%#o", mode), func(t *testing.T) {
-			p := filepath.Join(t.TempDir(), "config.yaml")
+			// The space is the one in ~/Library/Application Support.
+			p := filepath.Join(t.TempDir(), "my config.yaml")
 			require.NoError(t, os.WriteFile(p, []byte("github_user: x\n"), 0o600))
 			// Chmod after the write so the process umask cannot clear the bits
 			// under test.
@@ -59,7 +61,25 @@ func TestLoadConfig_RejectsGroupOtherPerms(t *testing.T) {
 			assert.ErrorContains(t, err, "group/other accessible")
 			// The check runs in PersistentPreRunE, so it blocks `config set` too
 			// -- the remedy has to be in the message or the user is stuck guessing.
-			assert.ErrorContains(t, err, "chmod 600", "the error must name the fix")
+			assert.ErrorContains(t, err, "chmod 600 '"+p+"'", "the error must name a fix that can be pasted")
+		})
+	}
+}
+
+// Error messages print commands to paste, so what matters is what a shell makes
+// of the quoted path: one argument, with nothing in it expanded.
+func TestShellQuote(t *testing.T) {
+	for _, path := range []string{
+		"/home/u/config.yaml",
+		"/Users/u/Library/Application Support/a/config.yaml",
+		"/tmp/it's/config.yaml",
+		"/tmp/$HOME/`id`/*",
+	} {
+		t.Run(path, func(t *testing.T) {
+			// #nosec G204 -- the quoting of fixed test paths is what is under test
+			out, err := exec.Command("sh", "-c", "printf '[%s]' "+shellQuote(path)).Output()
+			require.NoError(t, err)
+			assert.Equal(t, "["+path+"]", string(out))
 		})
 	}
 }
@@ -333,7 +353,7 @@ func TestBootstrapConfig(t *testing.T) {
 		require.NoError(t, os.Chmod(legacy, 0o644))
 		err := bootstrapConfig("darwin", cfgFile)
 		require.Error(t, err)
-		assert.ErrorContains(t, err, "chmod 600 "+legacy)
+		assert.ErrorContains(t, err, "chmod 600 '"+legacy+"'")
 		assert.ErrorContains(t, err, cfgFile)
 		assert.NoFileExists(t, cfgFile)
 		assert.FileExists(t, legacy)

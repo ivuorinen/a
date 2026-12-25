@@ -402,9 +402,16 @@ func checkConfigPerm(path string, mode os.FileMode) error {
 	if perm := mode.Perm(); perm&0o077 != 0 {
 		return fmt.Errorf(
 			"config file %s is group/other accessible (perms %#o); fix it with: chmod 600 %s",
-			path, perm, path)
+			path, perm, shellQuote(path))
 	}
 	return nil
+}
+
+// shellQuote single-quotes path for a command an error message tells the user
+// to run. Unquoted, a shell splits ~/Library/Application Support at its space,
+// so the pasted command fails and the error it was meant to fix comes back.
+func shellQuote(path string) string {
+	return "'" + strings.ReplaceAll(path, "'", `'\''`) + "'"
 }
 
 // applyConfigDefaults fills in derived defaults for any unset fields.
