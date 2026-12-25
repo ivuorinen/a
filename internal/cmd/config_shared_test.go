@@ -311,6 +311,34 @@ func TestBootstrapConfig(t *testing.T) {
 		assert.NoFileExists(t, cfgFile)
 	})
 
+	// A link that resolves to nothing readable is not a missing file: it stops
+	// the run the same way.
+	t.Run("darwin reports an old config it cannot resolve", func(t *testing.T) {
+		legacy, cfgFile := legacyConfig(t), newPath(t)
+		require.NoError(t, os.Remove(legacy))
+		require.NoError(t, os.Symlink(filepath.Base(legacy), legacy))
+		err := bootstrapConfig("darwin", cfgFile)
+		require.Error(t, err)
+		assert.ErrorContains(t, err, legacy)
+		assert.NoFileExists(t, cfgFile)
+	})
+
+	// LoadConfig refuses a config that group or other can access, because they
+	// could have changed it. The copy is created 0600, so moving it would accept
+	// the content LoadConfig refuses; the old file stays, and the error says how
+	// to fix it.
+	t.Run("darwin refuses an old config others can access", func(t *testing.T) {
+		legacy, cfgFile := legacyConfig(t), newPath(t)
+		// #nosec G302 -- the fault injection: a config that group and other can read
+		require.NoError(t, os.Chmod(legacy, 0o644))
+		err := bootstrapConfig("darwin", cfgFile)
+		require.Error(t, err)
+		assert.ErrorContains(t, err, "chmod 600 "+legacy)
+		assert.ErrorContains(t, err, cfgFile)
+		assert.NoFileExists(t, cfgFile)
+		assert.FileExists(t, legacy)
+	})
+
 	// The copy is already in place, so the next run loads it; the error says
 	// where, so the stale old file can be deleted by hand.
 	t.Run("darwin reports an old config it cannot remove", func(t *testing.T) {

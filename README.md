@@ -118,9 +118,10 @@ Releases up to v1.1.0 used `~/.config/a/config.yaml` on macOS even with the
 variable set; the first run with it pointing elsewhere moves that file there.
 A config in `~/Library/Application Support/a/` moves the same way once a
 `~/.config` directory exists. A symlink is moved as a copy of the file it
-points to, which stays where it is. The file must not be group- or
-other-accessible: any bit set in the group or other triplet — not just the
-read bits — makes `a` refuse to run and print the `chmod` to apply.
+points to, which stays where it is. The file, and an old one before it is
+moved, must not be group- or other-accessible: any bit set in the group or
+other triplet — not just the read bits — makes `a` refuse to run and print
+the `chmod` to apply.
 
 | Key | Description |
 | --- | --- |

@@ -243,6 +243,12 @@ func bootstrapConfig(goos, cfgFile string) error {
 // is an error naming the path, and found is true, so no defaults are written
 // over the settings old holds.
 //
+// old must pass checkConfigPerm, as LoadConfig requires of cfgFile. The copy is
+// created 0600, so without the check a config group or other could have edited
+// would be accepted after the move; refused, it stays where it is until chmod
+// fixes it. Stat follows a symlink, so a link is judged by its target, which is
+// what LoadConfig sees too.
+//
 // The move is a copy and a removal, not os.Rename. A rename fails when
 // XDG_CONFIG_HOME is on another volume, and it carries a symlink's relative
 // target text to a directory the target no longer resolves from, so the next
@@ -254,11 +260,18 @@ func bootstrapConfig(goos, cfgFile string) error {
 // removal and before writeback could leave an empty copy and no old file. A
 // failed sync keeps old; the copy is published, so the next run loads it.
 func moveConfig(old, cfgFile string) (found bool, err error) {
-	// #nosec G304 -- one of bootstrapConfig's fixed paths under the home directory
-	data, err := os.ReadFile(old)
+	info, err := os.Stat(old)
 	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
 		return false, nil
 	}
+	if err != nil {
+		return true, fmt.Errorf("reading the config to move to %s: %w", cfgFile, err)
+	}
+	if err := checkConfigPerm(old, info.Mode()); err != nil {
+		return true, fmt.Errorf("not moving the config to %s: %w", cfgFile, err)
+	}
+	// #nosec G304 -- one of bootstrapConfig's fixed paths under the home directory
+	data, err := os.ReadFile(old)
 	if err != nil {
 		return true, fmt.Errorf("reading the config to move to %s: %w", cfgFile, err)
 	}
@@ -359,14 +372,8 @@ func LoadConfig(cfgFile string) (*Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("could not stat config file: %w", err)
 	}
-	// Reject only group/other access; stricter modes such as 0400 are fine. The
-	// remedy belongs in the message: this check runs in PersistentPreRunE, so it
-	// fails every command including `config set` — the documented way to change
-	// settings — and a rule with no stated fix leaves the user guessing.
-	if perm := info.Mode().Perm(); perm&0o077 != 0 {
-		return nil, fmt.Errorf(
-			"config file %s is group/other accessible (perms %#o); fix it with: chmod 600 %s",
-			cfgFile, perm, cfgFile)
+	if err := checkConfigPerm(cfgFile, info.Mode()); err != nil {
+		return nil, err
 	}
 	// #nosec G304 -- cfgFile is supplied by InitConfigPaths (userDir-derived), not user input
 	data, err := os.ReadFile(cfgFile)
@@ -381,6 +388,20 @@ func LoadConfig(cfgFile string) (*Config, error) {
 		return nil, err
 	}
 	return &cfg, nil
+}
+
+// checkConfigPerm refuses a config at path that group or other can access;
+// stricter modes such as 0400 are fine. The remedy belongs in the message: in
+// LoadConfig this check runs in PersistentPreRunE, so it fails every command
+// including `config set` — the documented way to change settings — and a rule
+// with no stated fix leaves the user guessing.
+func checkConfigPerm(path string, mode os.FileMode) error {
+	if perm := mode.Perm(); perm&0o077 != 0 {
+		return fmt.Errorf(
+			"config file %s is group/other accessible (perms %#o); fix it with: chmod 600 %s",
+			path, perm, path)
+	}
+	return nil
 }
 
 // applyConfigDefaults fills in derived defaults for any unset fields.
