@@ -399,6 +399,23 @@ func TestInitConfigPaths_UserCacheDirError(t *testing.T) {
 	assert.ErrorContains(t, err, "$HOME", "the cache-dir failure must name the unresolvable home")
 }
 
+// A cache directory that cannot be created fails the run, so it is made before
+// the first config is written: on macOS that write moves the old config away
+// from where an older release reads it, and a run that fails anyway must not.
+func TestInitConfigPaths_CacheErrorWritesNoConfig(t *testing.T) {
+	legacy := legacyConfig(t)
+	cfgHome := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfgHome)
+	cacheFile := filepath.Join(t.TempDir(), "cache")
+	require.NoError(t, os.WriteFile(cacheFile, nil, 0o600))
+	t.Setenv("XDG_CACHE_HOME", cacheFile)
+
+	_, err := InitConfigPaths()
+	require.Error(t, err)
+	assert.NoFileExists(t, filepath.Join(cfgHome, "a", "config.yaml"))
+	assert.FileExists(t, legacy)
+}
+
 // applyConfigDefaults resolves the state directory through os.UserHomeDir rather
 // than os.Getenv("HOME") so an unset HOME errors instead of silently producing
 // the relative path ".local/state/a".

@@ -337,14 +337,6 @@ func InitConfigPaths() (ConfigPaths, error) {
 		return ConfigPaths{}, err
 	}
 
-	// Materialize a config on first run so the `config` command (and any other
-	// command whose PreRun loads config) can bootstrap without a manual step.
-	if _, err := os.Stat(cfgFile); errors.Is(err, os.ErrNotExist) {
-		if err := bootstrapConfig(runtime.GOOS, cfgFile); err != nil {
-			return ConfigPaths{}, err
-		}
-	}
-
 	cacheBase, err := userDir(runtime.GOOS, "XDG_CACHE_HOME", ".cache", "Caches", os.UserCacheDir)
 	if err != nil {
 		return ConfigPaths{}, err
@@ -352,6 +344,17 @@ func InitConfigPaths() (ConfigPaths, error) {
 	cacheDir := filepath.Join(cacheBase, "a")
 	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
 		return ConfigPaths{}, err
+	}
+
+	// Materialize a config on first run so the `config` command (and any other
+	// command whose PreRun loads config) can bootstrap without a manual step.
+	// Last, after the cache directory: on darwin this can move an old config
+	// away from where an older release reads it, which a run that then failed
+	// would have done for nothing.
+	if _, err := os.Stat(cfgFile); errors.Is(err, os.ErrNotExist) {
+		if err := bootstrapConfig(runtime.GOOS, cfgFile); err != nil {
+			return ConfigPaths{}, err
+		}
 	}
 
 	return ConfigPaths{
