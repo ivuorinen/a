@@ -260,6 +260,21 @@ func TestEncryptCmd_BuildArgsError(t *testing.T) {
 	assert.ErrorContains(t, c.RunE(c, nil), "empty recipient")
 }
 
+// The name is matched in any case: on a case-insensitive volume, macOS's
+// default, a Config.yaml directory is found at config.yaml.
+func TestWriteKeyCache_NoDirectoryNamedLikeAConfig(t *testing.T) {
+	for _, name := range []string{"config.yaml", "Config.YAML"} {
+		t.Run(name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), name)
+			var logged bytes.Buffer
+			writeKeyCache(filepath.Join(dir, "a", "u.keys"), []byte("ssh-rsa X\n"),
+				slog.New(slog.NewTextHandler(&logged, nil)))
+			assert.NoDirExists(t, dir)
+			assert.Contains(t, logged.String(), "XDG_CACHE_HOME", "the warning must name the setting to change")
+		})
+	}
+}
+
 // Caching is best effort: neither failure may stop an encryption that already
 // has the keys, and each must say why the next one goes to the network again.
 func TestWriteKeyCache_ErrorIsNonFatal(t *testing.T) {

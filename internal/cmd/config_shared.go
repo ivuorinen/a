@@ -17,6 +17,9 @@ import (
 	"go.yaml.in/yaml/v4"
 )
 
+// configFileName is the config's name in every directory it is looked for in.
+const configFileName = "config.yaml"
+
 // defaultCacheTTLMinutes is the GitHub-key cache lifetime written to a freshly
 // bootstrapped config, and the value `a config rem cache_ttl_minutes` restores.
 // There is no flag for it: the TTL is config-file only, so this constant is its
@@ -221,8 +224,8 @@ func bootstrapConfig(goos, cfgFile string) error {
 	home, err := os.UserHomeDir()
 	if goos == "darwin" && err == nil {
 		for _, old := range []string{
-			filepath.Join(home, ".config", "a", "config.yaml"),
-			filepath.Join(home, "Library", "Application Support", "a", "config.yaml"),
+			filepath.Join(home, ".config", "a", configFileName),
+			filepath.Join(home, "Library", "Application Support", "a", configFileName),
 		} {
 			if found, err := moveConfig(old, cfgFile); found {
 				return err
@@ -338,7 +341,7 @@ func InitConfigPaths() (ConfigPaths, error) {
 	}
 
 	cfgDir := filepath.Join(configDir, "a")
-	cfgFile := filepath.Join(cfgDir, "config.yaml")
+	cfgFile := filepath.Join(cfgDir, configFileName)
 
 	cacheBase, err := userDir(runtime.GOOS, "XDG_CACHE_HOME", ".cache", "Caches", os.UserCacheDir)
 	if err != nil {

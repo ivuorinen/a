@@ -419,38 +419,47 @@ func TestInitConfigPaths_CacheErrorWritesNoConfig(t *testing.T) {
 	}
 }
 
-// A cache directory made before the config, at a path a config is read from,
-// leaves a directory there: every later run then fails on it, even with
-// XDG_CACHE_HOME corrected. Made on first use, it finds the config in the way.
+// A directory with a config's name breaks every run that looks for a config
+// there, even with XDG_CACHE_HOME corrected, so caching a key must not leave one.
 func TestInitConfigPaths_CacheAtConfigPath(t *testing.T) {
-	for name, cacheHome := range map[string]func(home, cfgHome string) string{
-		"the config file": func(_, cfgHome string) string {
-			return filepath.Join(cfgHome, "a", "config.yaml")
+	for name, dirs := range map[string]func(home string) (cfgHome, cacheHome string){
+		"the config file": func(home string) (string, string) {
+			return filepath.Join(home, "cfg"), filepath.Join(home, "cfg", "a", "config.yaml")
 		},
-		"the config file through a symlink": func(home, cfgHome string) string {
-			alias := filepath.Join(home, "alias")
+		"the config file through a symlink": func(home string) (string, string) {
+			cfgHome, alias := filepath.Join(home, "cfg"), filepath.Join(home, "alias")
 			require.NoError(t, os.Symlink(cfgHome, alias))
-			return filepath.Join(alias, "a", "config.yaml")
+			return cfgHome, filepath.Join(alias, "a", "config.yaml")
 		},
-		"the old macOS config file": func(home, _ string) string {
-			return filepath.Join(home, ".config", "a", "config.yaml")
+		"the old macOS config file": func(home string) (string, string) {
+			return filepath.Join(home, "cfg"), filepath.Join(home, ".config", "a", "config.yaml")
+		},
+		// On macOS the config is in ~/Library until something creates ~/.config,
+		// and here the cache does. Elsewhere this is the first case again.
+		"the config file of a ~/.config not there yet": func(home string) (string, string) {
+			return "", filepath.Join(home, ".config", "a", "config.yaml")
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			home, cfgHome := t.TempDir(), t.TempDir()
+			home := t.TempDir()
+			cfgHome, cacheHome := dirs(home)
 			t.Setenv("HOME", home)
 			t.Setenv("XDG_CONFIG_HOME", cfgHome)
-			t.Setenv("XDG_CACHE_HOME", cacheHome(home, cfgHome))
+			t.Setenv("XDG_CACHE_HOME", cacheHome)
 			t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
 
-			paths, err := InitConfigPaths()
+			first, err := InitConfigPaths()
 			require.NoError(t, err)
-			writeKeyCache(filepath.Join(paths.CacheDir, "u.keys"), []byte("ssh-rsa X\n"), discardLogger())
+			require.NoError(t, os.WriteFile(first.ConfigFile, []byte("github_user: kept\n"), 0o600))
+			writeKeyCache(filepath.Join(first.CacheDir, "u.keys"), []byte("ssh-rsa X\n"), discardLogger())
 
-			_, err = InitConfigPaths()
+			second, err := InitConfigPaths()
 			require.NoError(t, err)
-			_, err = LoadConfig(paths.ConfigFile)
-			require.NoError(t, err, "the config must still load")
+			assert.Equal(t, first.ConfigFile, second.ConfigFile)
+			cfg, err := LoadConfig(second.ConfigFile)
+			require.NoError(t, err)
+			assert.Equal(t, "kept", cfg.GitHubUser)
+			assert.NoDirExists(t, cacheHome)
 		})
 	}
 }
