@@ -3,8 +3,10 @@ package cmd
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -48,7 +50,8 @@ func TestLoadConfig_MissingIsAnError(t *testing.T) {
 func TestLoadConfig_RejectsGroupOtherPerms(t *testing.T) {
 	for _, mode := range []os.FileMode{0o640, 0o604, 0o644, 0o610, 0o601} {
 		t.Run(fmt.Sprintf("%#o", mode), func(t *testing.T) {
-			p := filepath.Join(t.TempDir(), "config.yaml")
+			// The space is the one in ~/Library/Application Support.
+			p := filepath.Join(t.TempDir(), "my config.yaml")
 			require.NoError(t, os.WriteFile(p, []byte("github_user: x\n"), 0o600))
 			// Chmod after the write so the process umask cannot clear the bits
 			// under test.
@@ -59,7 +62,26 @@ func TestLoadConfig_RejectsGroupOtherPerms(t *testing.T) {
 			assert.ErrorContains(t, err, "group/other accessible")
 			// The check runs in PersistentPreRunE, so it blocks `config set` too
 			// -- the remedy has to be in the message or the user is stuck guessing.
-			assert.ErrorContains(t, err, "chmod 600", "the error must name the fix")
+			assert.ErrorContains(t, err, "chmod 600 '"+p+"'", "the error must name a fix that can be pasted")
+		})
+	}
+}
+
+// Error messages print commands to paste, so what matters is what a shell makes
+// of the quoted path: one argument, with nothing in it expanded.
+func TestShellQuote(t *testing.T) {
+	for _, path := range []string{
+		"/home/u/config.yaml",
+		"/Users/u/Library/Application Support/a/config.yaml",
+		"/tmp/it's/config.yaml",
+		"/tmp/$HOME/`id`/*",
+	} {
+		t.Run(path, func(t *testing.T) {
+			sh := exec.Command("sh")
+			sh.Stdin = strings.NewReader("printf '[%s]' " + shellQuote(path))
+			out, err := sh.Output()
+			require.NoError(t, err)
+			assert.Equal(t, "["+path+"]", string(out))
 		})
 	}
 }
@@ -103,7 +125,7 @@ func TestInitConfigPaths_Full(t *testing.T) {
 	require.NoError(t, err)
 	assert.DirExists(t, filepath.Dir(paths.ConfigFile))
 	assert.FileExists(t, paths.ConfigFile)
-	assert.DirExists(t, paths.CacheDir)
+	assert.NoDirExists(t, paths.CacheDir, "the first cached key creates it")
 
 	cfg, err := LoadConfig(paths.ConfigFile)
 	require.NoError(t, err)
@@ -309,6 +331,40 @@ func TestBootstrapConfig(t *testing.T) {
 		require.Error(t, err)
 		assert.ErrorContains(t, err, legacy)
 		assert.NoFileExists(t, cfgFile)
+	})
+
+	// A link that resolves to nothing is not a missing file. Its target can come
+	// back, with a volume that was not mounted, and defaults written meanwhile
+	// would keep the settings it holds from ever being moved.
+	for name, target := range map[string]string{
+		"loops":               "config.yaml",
+		"has lost its target": "missing.yaml",
+	} {
+		t.Run("darwin reports an old config link that "+name, func(t *testing.T) {
+			legacy, cfgFile := legacyConfig(t), newPath(t)
+			require.NoError(t, os.Remove(legacy))
+			require.NoError(t, os.Symlink(target, legacy))
+			err := bootstrapConfig("darwin", cfgFile)
+			require.Error(t, err)
+			assert.ErrorContains(t, err, legacy)
+			assert.NoFileExists(t, cfgFile)
+		})
+	}
+
+	// LoadConfig refuses a config that group or other can access, because they
+	// could have changed it. The copy is created 0600, so moving it would accept
+	// the content LoadConfig refuses; the old file stays, and the error says how
+	// to fix it.
+	t.Run("darwin refuses an old config others can access", func(t *testing.T) {
+		legacy, cfgFile := legacyConfig(t), newPath(t)
+		// #nosec G302 -- the fault injection: a config that group and other can read
+		require.NoError(t, os.Chmod(legacy, 0o644))
+		err := bootstrapConfig("darwin", cfgFile)
+		require.Error(t, err)
+		assert.ErrorContains(t, err, "chmod 600 '"+legacy+"'")
+		assert.ErrorContains(t, err, cfgFile)
+		assert.NoFileExists(t, cfgFile)
+		assert.FileExists(t, legacy)
 	})
 
 	// The copy is already in place, so the next run loads it; the error says

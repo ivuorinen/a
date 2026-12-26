@@ -17,6 +17,9 @@ import (
 	"go.yaml.in/yaml/v4"
 )
 
+// configFileName is the config's name in every directory it is looked for in.
+const configFileName = "config.yaml"
+
 // defaultCacheTTLMinutes is the GitHub-key cache lifetime written to a freshly
 // bootstrapped config, and the value `a config rem cache_ttl_minutes` restores.
 // There is no flag for it: the TTL is config-file only, so this constant is its
@@ -221,8 +224,8 @@ func bootstrapConfig(goos, cfgFile string) error {
 	home, err := os.UserHomeDir()
 	if goos == "darwin" && err == nil {
 		for _, old := range []string{
-			filepath.Join(home, ".config", "a", "config.yaml"),
-			filepath.Join(home, "Library", "Application Support", "a", "config.yaml"),
+			filepath.Join(home, ".config", "a", configFileName),
+			filepath.Join(home, "Library", "Application Support", "a", configFileName),
 		} {
 			if found, err := moveConfig(old, cfgFile); found {
 				return err
@@ -241,7 +244,15 @@ func bootstrapConfig(goos, cfgFile string) error {
 // false, with a nil error, when old holds no config: ENOENT, or ENOTDIR for a
 // file named ~/.config, which is why userDir passed it over. Any other failure
 // is an error naming the path, and found is true, so no defaults are written
-// over the settings old holds.
+// over the settings old holds. That includes a link whose target is missing,
+// which only Lstat tells apart from no file: the target can come back, with a
+// volume not mounted yet, and with defaults at cfgFile it would never be moved.
+//
+// old must pass checkConfigPerm, as LoadConfig requires of cfgFile. The copy is
+// created 0600, so without the check a config group or other could have edited
+// would be accepted after the move; refused, it stays where it is until chmod
+// fixes it. Stat follows a symlink, so a link is judged by its target, which is
+// what LoadConfig sees too.
 //
 // The move is a copy and a removal, not os.Rename. A rename fails when
 // XDG_CONFIG_HOME is on another volume, and it carries a symlink's relative
@@ -254,11 +265,18 @@ func bootstrapConfig(goos, cfgFile string) error {
 // removal and before writeback could leave an empty copy and no old file. A
 // failed sync keeps old; the copy is published, so the next run loads it.
 func moveConfig(old, cfgFile string) (found bool, err error) {
-	// #nosec G304 -- one of bootstrapConfig's fixed paths under the home directory
-	data, err := os.ReadFile(old)
-	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+	if _, err := os.Lstat(old); errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
 		return false, nil
 	}
+	info, err := os.Stat(old)
+	if err != nil {
+		return true, fmt.Errorf("reading the config to move to %s: %w", cfgFile, err)
+	}
+	if err := checkConfigPerm(old, info.Mode()); err != nil {
+		return true, fmt.Errorf("not moving the config to %s: %w", cfgFile, err)
+	}
+	// #nosec G304 -- one of bootstrapConfig's fixed paths under the home directory
+	data, err := os.ReadFile(old)
 	if err != nil {
 		return true, fmt.Errorf("reading the config to move to %s: %w", cfgFile, err)
 	}
@@ -311,7 +329,11 @@ type ConfigPaths struct {
 	CacheDir   string
 }
 
-// InitConfigPaths initializes configuration and cache directories and returns their paths.
+// InitConfigPaths creates the config directory and, on first run, the config, and
+// returns the config and cache paths. It leaves the cache directory to
+// writeKeyCache: made here, an XDG_CACHE_HOME at a path a config is read from
+// left a directory in the config's place, and one that could not be created
+// failed commands that never use the cache.
 func InitConfigPaths() (ConfigPaths, error) {
 	configDir, err := userDir(runtime.GOOS, "XDG_CONFIG_HOME", ".config", "Application Support", os.UserConfigDir)
 	if err != nil {
@@ -319,31 +341,31 @@ func InitConfigPaths() (ConfigPaths, error) {
 	}
 
 	cfgDir := filepath.Join(configDir, "a")
-	cfgFile := filepath.Join(cfgDir, "config.yaml")
+	cfgFile := filepath.Join(cfgDir, configFileName)
+
+	cacheBase, err := userDir(runtime.GOOS, "XDG_CACHE_HOME", ".cache", "Caches", os.UserCacheDir)
+	if err != nil {
+		return ConfigPaths{}, err
+	}
+
 	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
 		return ConfigPaths{}, err
 	}
 
 	// Materialize a config on first run so the `config` command (and any other
 	// command whose PreRun loads config) can bootstrap without a manual step.
+	// Last, after the cache path is resolved: on darwin this can move an old
+	// config away from where an older release reads it, which a run that then
+	// failed would have done for nothing.
 	if _, err := os.Stat(cfgFile); errors.Is(err, os.ErrNotExist) {
 		if err := bootstrapConfig(runtime.GOOS, cfgFile); err != nil {
 			return ConfigPaths{}, err
 		}
 	}
 
-	cacheBase, err := userDir(runtime.GOOS, "XDG_CACHE_HOME", ".cache", "Caches", os.UserCacheDir)
-	if err != nil {
-		return ConfigPaths{}, err
-	}
-	cacheDir := filepath.Join(cacheBase, "a")
-	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
-		return ConfigPaths{}, err
-	}
-
 	return ConfigPaths{
 		ConfigFile: cfgFile,
-		CacheDir:   cacheDir,
+		CacheDir:   filepath.Join(cacheBase, "a"),
 	}, nil
 }
 
@@ -359,14 +381,8 @@ func LoadConfig(cfgFile string) (*Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("could not stat config file: %w", err)
 	}
-	// Reject only group/other access; stricter modes such as 0400 are fine. The
-	// remedy belongs in the message: this check runs in PersistentPreRunE, so it
-	// fails every command including `config set` — the documented way to change
-	// settings — and a rule with no stated fix leaves the user guessing.
-	if perm := info.Mode().Perm(); perm&0o077 != 0 {
-		return nil, fmt.Errorf(
-			"config file %s is group/other accessible (perms %#o); fix it with: chmod 600 %s",
-			cfgFile, perm, cfgFile)
+	if err := checkConfigPerm(cfgFile, info.Mode()); err != nil {
+		return nil, err
 	}
 	// #nosec G304 -- cfgFile is supplied by InitConfigPaths (userDir-derived), not user input
 	data, err := os.ReadFile(cfgFile)
@@ -381,6 +397,27 @@ func LoadConfig(cfgFile string) (*Config, error) {
 		return nil, err
 	}
 	return &cfg, nil
+}
+
+// checkConfigPerm refuses a config at path that group or other can access;
+// stricter modes such as 0400 are fine. The remedy belongs in the message: in
+// LoadConfig this check runs in PersistentPreRunE, so it fails every command
+// including `config set` — the documented way to change settings — and a rule
+// with no stated fix leaves the user guessing.
+func checkConfigPerm(path string, mode os.FileMode) error {
+	if perm := mode.Perm(); perm&0o077 != 0 {
+		return fmt.Errorf(
+			"config file %s is group/other accessible (perms %#o); fix it with: chmod 600 %s",
+			path, perm, shellQuote(path))
+	}
+	return nil
+}
+
+// shellQuote single-quotes path for a command an error message tells the user
+// to run. Unquoted, a shell splits ~/Library/Application Support at its space,
+// so the pasted command fails and the error it was meant to fix comes back.
+func shellQuote(path string) string {
+	return "'" + strings.ReplaceAll(path, "'", `'\''`) + "'"
 }
 
 // applyConfigDefaults fills in derived defaults for any unset fields.
