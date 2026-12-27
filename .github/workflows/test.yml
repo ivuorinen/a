@@ -37,7 +37,7 @@ jobs:
         # copies drifted. Each step below runs the same task a local run does.
         uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         with:
-          version: 2026.12.14
+          version: 2026.12.16
           cache_key_prefix: mise-test # the Lint job caches a different tool set
 
       - name: Check third-party notices are current
@@ -107,7 +107,7 @@ jobs:
       - name: Install the linters from mise.toml
         uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         with:
-          version: 2026.12.14
+          version: 2026.12.16
           cache_key_prefix: mise-lint # the Test job caches a different tool set
 
       - name: golangci-lint
