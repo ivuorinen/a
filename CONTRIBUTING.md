@@ -84,7 +84,8 @@ mise run release
 
 `mise run release` tags the next version and pushes the tag; the `Release`
 workflow then builds, signs and publishes it. The task stops unless `main` is
-clean and the same commit as `origin/main`.
+clean and the same commit as `origin/main`, and it tags that commit: if HEAD
+moves while svu picks the version, it stops instead.
 
 [svu](https://github.com/caarlos0/svu) picks the version from the commits since
 the last tag: `fix:` bumps the patch, `feat:` the minor, and a breaking change

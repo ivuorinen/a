@@ -70,7 +70,7 @@ func parseSSHIdentity(keyPath string, pem []byte) (age.Identity, error) {
 		if readErr != nil {
 			return nil, fmt.Errorf(
 				"key is passphrase protected and its public key is unavailable: %s not readable (%w); "+
-					"convert the key with: ssh-keygen -p -m RFC4716 -f %s", keyPath+".pub", readErr, keyPath)
+					"convert the key with: ssh-keygen -p -m RFC4716 -f %s", keyPath+".pub", readErr, shellQuote(keyPath))
 		}
 		if pubKey, _, _, _, err = ssh.ParseAuthorizedKey(pubBytes); err != nil {
 			return nil, fmt.Errorf("parsing %s: %w", keyPath+".pub", err)

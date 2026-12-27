@@ -317,16 +317,36 @@ func readKeyCache(cachePath string, ttlMinutes int) ([]string, bool) {
 	return parseKeyLines(string(data)), true
 }
 
-// writeKeyCache stores the raw .keys response; failures are non-fatal (best effort).
+// writeKeyCache stores the raw .keys response, creating the cache directory on
+// first use; failures are non-fatal (best effort).
 //
 // Through writeAtomic rather than os.WriteFile: readKeyCache takes any file
 // younger than the TTL as a hit, and os.WriteFile truncates in place, so a
 // concurrent encrypt to the same user could read the cache empty (and fail) or
 // half-written (and encrypt to a subset of the user's keys).
 func writeKeyCache(cachePath string, body []byte, log *slog.Logger) {
-	if err := writeAtomic(cachePath, ".keys-*", writeBytes(body)); err != nil {
+	err := makeCacheDir(filepath.Dir(cachePath))
+	if err == nil {
+		err = writeAtomic(cachePath, ".keys-*", writeBytes(body))
+	}
+	if err != nil {
 		log.Warn("Failed to cache GitHub keys", "path", cachePath, "error", err)
 	}
+}
+
+// makeCacheDir creates the cache directory unless that could put a directory
+// where a config is looked for, which breaks every later run.
+//
+// It checks names, not the config paths: on darwin there are several, creating
+// ~/.config changes which one is used, and a symlink can lead to any of them.
+// Case is ignored because the default macOS volume ignores it.
+func makeCacheDir(dir string) error {
+	if slices.ContainsFunc(strings.Split(dir, string(filepath.Separator)), func(name string) bool {
+		return strings.EqualFold(name, configFileName)
+	}) {
+		return fmt.Errorf("%s has a directory named %s; set XDG_CACHE_HOME to another directory", dir, configFileName)
+	}
+	return os.MkdirAll(dir, 0o700)
 }
 
 // linesForInput resolves a single parseRecipients entry into candidate lines:

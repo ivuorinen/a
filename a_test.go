@@ -185,7 +185,7 @@ func TestInitConfigPaths(t *testing.T) {
 
 	assert.DirExists(t, filepath.Dir(paths.ConfigFile), "config directory should exist")
 	assert.FileExists(t, paths.ConfigFile, "config file path should exist")
-	assert.DirExists(t, paths.CacheDir, "cache directory should exist")
+	assert.Equal(t, filepath.Join(home, "cache", "a"), paths.CacheDir)
 }
 
 // TestConfigWrappers exercises the thin main-package wrappers that bridge to the

@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"testing"
 
@@ -256,7 +257,8 @@ func TestParseSSHIdentity_PubKeyFallback(t *testing.T) {
 	})
 
 	t.Run("missing .pub names the conversion command", func(t *testing.T) {
-		dir := t.TempDir()
+		dir := filepath.Join(t.TempDir(), "my keys")
+		require.NoError(t, os.Mkdir(dir, 0o700))
 		priv, pub := makePEMEncryptedKey(t, dir, pass)
 		require.NoError(t, os.Remove(pub))
 
@@ -265,8 +267,8 @@ func TestParseSSHIdentity_PubKeyFallback(t *testing.T) {
 		_, err = parseSSHIdentity(priv, pemBytes)
 		require.Error(t, err)
 		assert.ErrorContains(t, err, "public key is unavailable")
-		assert.ErrorContains(t, err, "ssh-keygen -p -m RFC4716",
-			"the error must name the fix, not just the problem")
+		assert.ErrorContains(t, err, "ssh-keygen -p -m RFC4716 -f '"+priv+"'",
+			"the error must name a fix that can be pasted, not just the problem")
 	})
 
 	t.Run("corrupt .pub is reported against the .pub path", func(t *testing.T) {
@@ -397,6 +399,69 @@ func TestInitConfigPaths_UserCacheDirError(t *testing.T) {
 	_, err := InitConfigPaths()
 	require.Error(t, err)
 	assert.ErrorContains(t, err, "$HOME", "the cache-dir failure must name the unresolvable home")
+}
+
+// A relative XDG_CACHE_HOME fails the run, so it is resolved before the first
+// config is written: on macOS that write moves the old config away from where an
+// older release reads it, and a run that fails anyway must not.
+func TestInitConfigPaths_CacheErrorWritesNoConfig(t *testing.T) {
+	legacy := legacyConfig(t)
+	cfgHome := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfgHome)
+	t.Setenv("XDG_CACHE_HOME", "relative")
+
+	_, err := InitConfigPaths()
+	require.Error(t, err)
+	assert.NoFileExists(t, filepath.Join(cfgHome, "a", "config.yaml"))
+	// Only macOS moves it, so elsewhere, CI included, this could not fail.
+	if runtime.GOOS == "darwin" {
+		assert.FileExists(t, legacy)
+	}
+}
+
+// A directory with a config's name breaks every run that looks for a config
+// there, even with XDG_CACHE_HOME corrected, so caching a key must not leave one.
+func TestInitConfigPaths_CacheAtConfigPath(t *testing.T) {
+	for name, dirs := range map[string]func(home string) (cfgHome, cacheHome string){
+		"the config file": func(home string) (string, string) {
+			return filepath.Join(home, "cfg"), filepath.Join(home, "cfg", "a", "config.yaml")
+		},
+		"the config file through a symlink": func(home string) (string, string) {
+			cfgHome, alias := filepath.Join(home, "cfg"), filepath.Join(home, "alias")
+			require.NoError(t, os.Symlink(cfgHome, alias))
+			return cfgHome, filepath.Join(alias, "a", "config.yaml")
+		},
+		"the old macOS config file": func(home string) (string, string) {
+			return filepath.Join(home, "cfg"), filepath.Join(home, ".config", "a", "config.yaml")
+		},
+		// On macOS the config is in ~/Library until something creates ~/.config,
+		// and here the cache does. Elsewhere this is the first case again.
+		"the config file of a ~/.config not there yet": func(home string) (string, string) {
+			return "", filepath.Join(home, ".config", "a", "config.yaml")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			home := t.TempDir()
+			cfgHome, cacheHome := dirs(home)
+			t.Setenv("HOME", home)
+			t.Setenv("XDG_CONFIG_HOME", cfgHome)
+			t.Setenv("XDG_CACHE_HOME", cacheHome)
+			t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+
+			first, err := InitConfigPaths()
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(first.ConfigFile, []byte("github_user: kept\n"), 0o600))
+			writeKeyCache(filepath.Join(first.CacheDir, "u.keys"), []byte("ssh-rsa X\n"), discardLogger())
+
+			second, err := InitConfigPaths()
+			require.NoError(t, err)
+			assert.Equal(t, first.ConfigFile, second.ConfigFile)
+			cfg, err := LoadConfig(second.ConfigFile)
+			require.NoError(t, err)
+			assert.Equal(t, "kept", cfg.GitHubUser)
+			assert.NoDirExists(t, cacheHome)
+		})
+	}
 }
 
 // applyConfigDefaults resolves the state directory through os.UserHomeDir rather

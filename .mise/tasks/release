@@ -21,24 +21,34 @@ if [ "$(git rev-parse --abbrev-ref HEAD)" != "main" ]; then
   exit 1
 fi
 git fetch --quiet --tags origin main
-if [ "$(git rev-parse HEAD)" != "$(git rev-parse FETCH_HEAD)" ]; then
+# The tag names this commit, not HEAD: HEAD can move before the tag is made,
+# by a commit or checkout in another shell, and the tag would carry that work.
+commit=$(git rev-parse FETCH_HEAD)
+if [ "$(git rev-parse HEAD)" != "$commit" ]; then
   echo "Error: main is not the same commit as origin/main" >&2
   exit 1
 fi
 
 tag=$(svu next --tag.pattern 'v*')
+# svu reads HEAD and cannot be given a commit, so a HEAD that moved since the
+# check picked the version from commits the tag will not carry.
+if [ "$(git rev-parse HEAD)" != "$commit" ]; then
+  echo "Error: HEAD moved while the version was picked; run 'mise run release' again" >&2
+  exit 1
+fi
 
 # Go ignores a v2+ tag unless the module path ends in the same /vN, so
 # `go install ...@latest` would stay on v1. Renovate marks no update breaking
 # (github>ivuorinen/renovate-config), so a major comes from a commit marked
 # `!` or `BREAKING CHANGE:` by hand; stop if the module path did not move with it.
 major=${tag%%.*}
-# GOWORK=off: inside a go.work workspace, `go list -m` prints every module in it.
-module=$(GOWORK=off go list -m)
+# From $commit, not `go list -m`: that reads the checkout, so one made in another
+# shell since the check would have its module path approved for this tag.
+module=$(git show "$commit:go.mod" | awk '$1 == "module" { print $2 }')
 if [[ "$major" != v[01] && "$module" != */"$major" ]]; then
   echo "Error: svu picked $tag, but the module path $module does not end in /$major" >&2
   echo "Commits marked breaking since the last tag:" >&2
-  git log "$(svu current --tag.pattern 'v*')..HEAD" --format='  %h %s' \
+  git log "$(svu current --tag.pattern 'v*')..$commit" --format='  %h %s' \
     --extended-regexp --grep='^[a-z]+(\([^)]*\))?!:' --grep='BREAKING[ -]CHANGE:' >&2
   echo "Move the module path to $module/$major, or, if no commit warrants a major, push the tag by hand:" >&2
   echo "  git tag -a vX.Y.Z -m 'Release vX.Y.Z' && git push origin vX.Y.Z" >&2
@@ -46,7 +56,7 @@ if [[ "$major" != v[01] && "$module" != */"$major" ]]; then
 fi
 
 echo "Releasing $tag..."
-git tag -a "$tag" -m "Release $tag"
+git tag -a "$tag" -m "Release $tag" "$commit"
 # A tag left by a failed push makes svu pick the same version next run, which
 # `git tag -a` then refuses. Deleting it keeps this task the retry. A tag that did
 # reach origin returns with the next run's fetch, and that run stops with
