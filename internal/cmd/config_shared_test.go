@@ -391,7 +391,12 @@ func TestBootstrapConfig(t *testing.T) {
 		for _, goos := range []string{"darwin", "linux"} {
 			t.Run(goos, func(t *testing.T) {
 				legacy, cfgFile := legacyConfig(t), newPath(t)
-				require.NoError(t, os.WriteFile(cfgFile, []byte("github_user: other\n"), 0o600))
+				orig := linkFile
+				linkFile = func(oldname, newname string) error {
+					require.NoError(t, os.WriteFile(cfgFile, []byte("github_user: other\n"), 0o600))
+					return orig(oldname, newname)
+				}
+				t.Cleanup(func() { linkFile = orig })
 				require.NoError(t, bootstrapConfig(goos, cfgFile))
 				assert.Equal(t, "github_user: other\n", content(t, cfgFile))
 				assert.FileExists(t, legacy, "the old file stays until a copy of it is published")
