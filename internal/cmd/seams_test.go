@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 
@@ -108,15 +109,22 @@ func TestBootstrapConfig_MarshalError(t *testing.T) {
 // linkFile
 // ---------------------------------------------------------------------------
 
-// A filesystem without hard links rejects os.Link with an error other than
-// EEXIST (Linux vfat answers EPERM). A config directory on one must still get
-// its first config, or every run stops on the same error.
-func TestCreateAtomic_NoHardLinks(t *testing.T) {
+// withoutHardLinks makes publishing fall back to a rename, which replaces what is
+// there. No temp directory on a supported platform rejects hard links by itself.
+func withoutHardLinks(t *testing.T) {
+	t.Helper()
 	orig := linkFile
 	linkFile = func(oldname, newname string) error {
 		return &os.LinkError{Op: "link", Old: oldname, New: newname, Err: syscall.EPERM}
 	}
 	t.Cleanup(func() { linkFile = orig })
+}
+
+// A filesystem without hard links rejects os.Link with an error other than
+// EEXIST (Linux vfat answers EPERM). A config directory on one must still get
+// its first config, or every run stops on the same error.
+func TestCreateAtomic_NoHardLinks(t *testing.T) {
+	withoutHardLinks(t)
 
 	dir := t.TempDir()
 	target := filepath.Join(dir, "config.yaml")
@@ -181,6 +189,118 @@ func TestBootstrapConfig_DirSyncError(t *testing.T) {
 	assert.ErrorContains(t, err, "simulated directory sync failure")
 	assert.FileExists(t, legacy, "the old file must survive an unsynced directory entry")
 	assert.FileExists(t, cfgFile)
+}
+
+// Without hard links, publishing replaces what another first run published, so
+// a run must stop once it finds a config at cfgFile. Writing defaults there
+// would lose settings whose old file is gone, and when cfgFile is itself an old
+// path, the run would copy it onto itself and then remove it.
+func TestBootstrapConfig_PublishedMeanwhileNoHardLinks(t *testing.T) {
+	for name, cfgFileFor := range map[string]func(t *testing.T, legacy string) string{
+		"moved from an old path": func(t *testing.T, legacy string) string {
+			t.Helper()
+			cfgFile := filepath.Join(t.TempDir(), "config.yaml")
+			require.NoError(t, os.Rename(legacy, cfgFile))
+			return cfgFile
+		},
+		"published at an old path": func(_ *testing.T, legacy string) string { return legacy },
+	} {
+		t.Run(name, func(t *testing.T) {
+			withoutHardLinks(t)
+			cfgFile := cfgFileFor(t, legacyConfig(t))
+			require.NoError(t, bootstrapConfig("darwin", cfgFile))
+			data, err := os.ReadFile(cfgFile) // #nosec G304 -- test temp path
+			require.NoError(t, err)
+			assert.Equal(t, "github_user: legacy\n", string(data))
+		})
+	}
+}
+
+// Without hard links two first runs can both publish the old config, and the
+// later one finds it already removed. That is what it was about to do.
+func TestBootstrapConfig_RemovedMeanwhile(t *testing.T) {
+	legacy := legacyConfig(t)
+	orig := syncPath
+	syncPath = func(string) error { _ = os.Remove(legacy); return nil }
+	t.Cleanup(func() { syncPath = orig })
+
+	require.NoError(t, bootstrapConfig("darwin", filepath.Join(t.TempDir(), "config.yaml")))
+}
+
+// Several first runs can find the same old config, and one of them moves it
+// while the others are about to read it. None may fail or change its settings.
+// syncPath is called just before the removal, so the others start there; which
+// of their steps it falls between is still chance, hence the rounds.
+func TestBootstrapConfig_ConcurrentMove(t *testing.T) {
+	orig := syncPath
+	t.Cleanup(func() { syncPath = orig })
+
+	// round needs its own old config each time, since every round moves it.
+	round := func(t *testing.T) {
+		t.Helper()
+		legacy := legacyConfig(t)
+		cfgFile := filepath.Join(t.TempDir(), "config.yaml")
+		removing := make(chan struct{})
+		release := sync.OnceFunc(func() { close(removing) })
+		syncPath = func(string) error { release(); return nil }
+
+		errs := make([]error, 5)
+		var others sync.WaitGroup
+		for i := range 4 {
+			others.Go(func() {
+				<-removing
+				errs[i] = bootstrapConfig("darwin", cfgFile)
+			})
+		}
+		errs[4] = bootstrapConfig("darwin", cfgFile)
+		release() // so a run that failed before syncing does not leave them waiting
+		others.Wait()
+
+		require.NoError(t, errors.Join(errs...))
+		data, err := os.ReadFile(cfgFile) // #nosec G304 -- test temp path
+		require.NoError(t, err)
+		require.Equal(t, "github_user: legacy\n", string(data))
+		require.NoFileExists(t, legacy)
+	}
+
+	t.Run("hard links", func(t *testing.T) {
+		for range 100 {
+			round(t)
+		}
+	})
+	t.Run("no hard links", func(t *testing.T) {
+		withoutHardLinks(t)
+		for range 100 {
+			round(t)
+		}
+	})
+}
+
+// With XDG_CONFIG_HOME unset, cfgFile is itself one of the old paths, so another
+// first run can publish it between two looks at old. Each call is a run arriving
+// at a different moment, up to the one that finds the config there.
+func TestMoveConfig_PublishedAtOldPath(t *testing.T) {
+	for range 100 {
+		cfgFile := filepath.Join(t.TempDir(), "config.yaml")
+		errs := make([]error, 2)
+		var arriving, done sync.WaitGroup
+		arriving.Add(len(errs))
+		for i := range errs {
+			done.Go(func() {
+				arriving.Done()
+				for found := false; !found; {
+					found, errs[i] = moveConfig(cfgFile, cfgFile)
+				}
+			})
+		}
+		arriving.Wait()
+		_, err := publishConfig(cfgFile, []byte("github_user: x\n"))
+		require.NoError(t, err)
+		done.Wait()
+
+		require.NoError(t, errors.Join(errs...))
+		require.FileExists(t, cfgFile)
+	}
 }
 
 func TestFormatConfig_MarshalError(t *testing.T) {

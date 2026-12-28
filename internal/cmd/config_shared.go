@@ -216,9 +216,9 @@ func userDir(goos, env, xdgDir, darwinDir string, std func() (string, error)) (s
 //     moves cfgFile away from it.
 //
 // One of them is cfgFile itself when XDG_CONFIG_HOME is unset. Missing, it is
-// passed over; if a concurrent first run published it meanwhile,
-// publishConfig keeps it and nothing is removed. Outside darwin the variable
-// was always honored and there is one location, so only defaults are written.
+// passed over; if a concurrent first run published it meanwhile, moveConfig
+// stops there and nothing is removed. Outside darwin the variable was always
+// honored and there is one location, so only defaults are written.
 // Parameterized on goos like userDir.
 func bootstrapConfig(goos, cfgFile string) error {
 	home, err := os.UserHomeDir()
@@ -248,6 +248,19 @@ func bootstrapConfig(goos, cfgFile string) error {
 // which only Lstat tells apart from no file: the target can come back, with a
 // volume not mounted yet, and with defaults at cfgFile it would never be moved.
 //
+// A concurrent first run can publish cfgFile and remove old between any two
+// steps. It publishes first, so if old was gone at the Lstat, the Stat of cfgFile
+// after it finds the config, and this run stops there. Going on would replace
+// those settings with defaults where publishConfig cannot keep them, on a
+// filesystem without hard links. Stopping also covers cfgFile being old itself,
+// which would be copied onto itself and removed. Two runs that both got past the
+// check there both publish old's content, and the later finds old removed.
+//
+// A run with another XDG_CONFIG_HOME removes old without publishing cfgFile. What
+// this run has read by then is still published, so old being gone counts only
+// when the read failed. A run that starts reading after the removal gets
+// defaults, as it would if the other run had finished before it started.
+//
 // old must pass checkConfigPerm, as LoadConfig requires of cfgFile. The copy is
 // created 0600, so without the check a config group or other could have edited
 // would be accepted after the move; refused, it stays where it is until chmod
@@ -265,20 +278,24 @@ func bootstrapConfig(goos, cfgFile string) error {
 // removal and before writeback could leave an empty copy and no old file. A
 // failed sync keeps old; the copy is published, so the next run loads it.
 func moveConfig(old, cfgFile string) (found bool, err error) {
-	if _, err := os.Lstat(old); errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
-		return false, nil
-	}
+	var data []byte
 	info, err := os.Stat(old)
-	if err != nil {
-		return true, fmt.Errorf("reading the config to move to %s: %w", cfgFile, err)
+	if err == nil {
+		err = checkConfigPerm(old, info.Mode())
 	}
-	if err := checkConfigPerm(old, info.Mode()); err != nil {
+	if err == nil {
+		// #nosec G304 -- one of bootstrapConfig's fixed paths under the home directory
+		data, err = os.ReadFile(old)
+	}
+	_, lstatErr := os.Lstat(old)
+	if _, err := os.Stat(cfgFile); err == nil {
+		return true, nil
+	}
+	if err != nil {
+		if errors.Is(lstatErr, os.ErrNotExist) || errors.Is(lstatErr, syscall.ENOTDIR) {
+			return false, nil
+		}
 		return true, fmt.Errorf("not moving the config to %s: %w", cfgFile, err)
-	}
-	// #nosec G304 -- one of bootstrapConfig's fixed paths under the home directory
-	data, err := os.ReadFile(old)
-	if err != nil {
-		return true, fmt.Errorf("reading the config to move to %s: %w", cfgFile, err)
 	}
 	published, err := publishConfig(cfgFile, data)
 	if err != nil {
@@ -290,7 +307,7 @@ func moveConfig(old, cfgFile string) (found bool, err error) {
 	if err := errors.Join(syncPath(cfgFile), syncPath(filepath.Dir(cfgFile))); err != nil {
 		return true, fmt.Errorf("syncing the config copied to %s: %w", cfgFile, err)
 	}
-	if err := os.Remove(old); err != nil {
+	if err := os.Remove(old); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return true, fmt.Errorf("removing the config copied to %s: %w", cfgFile, err)
 	}
 	return true, nil
@@ -301,7 +318,8 @@ func moveConfig(old, cfgFile string) (found bool, err error) {
 // runs can both pass that check. With os.Rename the later one replaced the
 // earlier one's config, a migrated one included, after the old file was already
 // removed. A config found at cfgFile is therefore kept: published is false and
-// the error nil, so the old file stays for the run that published.
+// the error nil, so the old file stays for the run that published. Without hard
+// links it is still replaced, as createAtomic says.
 func publishConfig(cfgFile string, data []byte) (published bool, err error) {
 	err = createAtomic(cfgFile, ".config-*.yaml", writeBytes(data))
 	if errors.Is(err, os.ErrExist) {
