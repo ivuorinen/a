@@ -256,6 +256,11 @@ func bootstrapConfig(goos, cfgFile string) error {
 // which would be copied onto itself and removed. Two runs that both got past the
 // check there both publish old's content, and the later finds old removed.
 //
+// A run with another XDG_CONFIG_HOME removes old without publishing cfgFile. What
+// this run has read by then is still published, so old being gone counts only
+// when the read failed. A run that starts reading after the removal gets
+// defaults, as it would if the other run had finished before it started.
+//
 // old must pass checkConfigPerm, as LoadConfig requires of cfgFile. The copy is
 // created 0600, so without the check a config group or other could have edited
 // would be accepted after the move; refused, it stays where it is until chmod
@@ -286,10 +291,10 @@ func moveConfig(old, cfgFile string) (found bool, err error) {
 	if _, err := os.Stat(cfgFile); err == nil {
 		return true, nil
 	}
-	if errors.Is(lstatErr, os.ErrNotExist) || errors.Is(lstatErr, syscall.ENOTDIR) {
-		return false, nil
-	}
 	if err != nil {
+		if errors.Is(lstatErr, os.ErrNotExist) || errors.Is(lstatErr, syscall.ENOTDIR) {
+			return false, nil
+		}
 		return true, fmt.Errorf("not moving the config to %s: %w", cfgFile, err)
 	}
 	published, err := publishConfig(cfgFile, data)
