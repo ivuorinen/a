@@ -248,6 +248,10 @@ func bootstrapConfig(goos, cfgFile string) error {
 // which only Lstat tells apart from no file: the target can come back, with a
 // volume not mounted yet, and with defaults at cfgFile it would never be moved.
 //
+// Lstat comes after a failed read, not before the read: a concurrent first run
+// can move old between the two, and that must not fail this one. It published
+// the settings before it removed old, and publishConfig keeps them.
+//
 // old must pass checkConfigPerm, as LoadConfig requires of cfgFile. The copy is
 // created 0600, so without the check a config group or other could have edited
 // would be accepted after the move; refused, it stays where it is until chmod
@@ -265,19 +269,19 @@ func bootstrapConfig(goos, cfgFile string) error {
 // removal and before writeback could leave an empty copy and no old file. A
 // failed sync keeps old; the copy is published, so the next run loads it.
 func moveConfig(old, cfgFile string) (found bool, err error) {
-	if _, err := os.Lstat(old); errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
-		return false, nil
-	}
+	var data []byte
 	info, err := os.Stat(old)
-	if err != nil {
-		return true, fmt.Errorf("reading the config to move to %s: %w", cfgFile, err)
+	if err == nil {
+		if err := checkConfigPerm(old, info.Mode()); err != nil {
+			return true, fmt.Errorf("not moving the config to %s: %w", cfgFile, err)
+		}
+		// #nosec G304 -- one of bootstrapConfig's fixed paths under the home directory
+		data, err = os.ReadFile(old)
 	}
-	if err := checkConfigPerm(old, info.Mode()); err != nil {
-		return true, fmt.Errorf("not moving the config to %s: %w", cfgFile, err)
-	}
-	// #nosec G304 -- one of bootstrapConfig's fixed paths under the home directory
-	data, err := os.ReadFile(old)
 	if err != nil {
+		if _, err := os.Lstat(old); errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+			return false, nil
+		}
 		return true, fmt.Errorf("reading the config to move to %s: %w", cfgFile, err)
 	}
 	published, err := publishConfig(cfgFile, data)

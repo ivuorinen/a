@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 
@@ -181,6 +182,42 @@ func TestBootstrapConfig_DirSyncError(t *testing.T) {
 	assert.ErrorContains(t, err, "simulated directory sync failure")
 	assert.FileExists(t, legacy, "the old file must survive an unsynced directory entry")
 	assert.FileExists(t, cfgFile)
+}
+
+// Several first runs can find the same old config, and one of them moves it
+// while the others are about to read it. Its settings are in place by then, so
+// the others must not fail. syncPath is called just before the removal, so the
+// others start there; which of their steps it falls between is still chance,
+// hence the rounds.
+func TestBootstrapConfig_ConcurrentMove(t *testing.T) {
+	orig := syncPath
+	t.Cleanup(func() { syncPath = orig })
+
+	for range 100 {
+		legacy := legacyConfig(t)
+		cfgFile := filepath.Join(t.TempDir(), "config.yaml")
+		removing := make(chan struct{})
+		release := sync.OnceFunc(func() { close(removing) })
+		syncPath = func(string) error { release(); return nil }
+
+		errs := make([]error, 5)
+		var others sync.WaitGroup
+		for i := range 4 {
+			others.Go(func() {
+				<-removing
+				errs[i] = bootstrapConfig("darwin", cfgFile)
+			})
+		}
+		errs[4] = bootstrapConfig("darwin", cfgFile)
+		release() // so a run that failed before syncing does not leave them waiting
+		others.Wait()
+
+		require.NoError(t, errors.Join(errs...))
+		data, err := os.ReadFile(cfgFile) // #nosec G304 -- test temp path
+		require.NoError(t, err)
+		require.Equal(t, "github_user: legacy\n", string(data))
+		require.NoFileExists(t, legacy)
+	}
 }
 
 func TestFormatConfig_MarshalError(t *testing.T) {
